@@ -1,0 +1,24 @@
+[package]
+name = "supportkb"
+version = "0.1.0"
+description = "Desktop knowledge base for Technical Support manuals"
+authors = ["SupportKB"]
+edition = "2021"
+
+[lib]
+name = "supportkb_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.22"
+walkdir = "2"

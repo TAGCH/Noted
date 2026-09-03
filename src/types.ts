@@ -1,0 +1,71 @@
+export type NoteSummary = {
+  path: string;
+  slug: string;
+  title: string;
+  category: string;
+  tags: string[];
+  updated: string;
+  snippet?: string | null;
+};
+
+export type Note = {
+  path: string;
+  slug: string;
+  title: string;
+  category: string;
+  tags: string[];
+  related: string[];
+  updated: string;
+  body: string;
+};
+
+export type Category = {
+  name: string;
+  count: number;
+};
+
+export type OllamaStatus = {
+  reachable: boolean;
+  chat_model: string | null;
+  embed_model: string | null;
+  models: string[];
+  message: string;
+};
+
+export type LibraryState = {
+  vault_path: string;
+  categories: Category[];
+  notes: NoteSummary[];
+  ollama: OllamaStatus;
+};
+
+export type SearchHit = {
+  path: string;
+  slug: string;
+  title: string;
+  category: string;
+  tags: string[];
+  snippet: string;
+};
+
+export type AskResult = {
+  answer: string;
+  related: NoteSummary[];
+  ollama_ok: boolean;
+  used_embeddings: boolean;
+  error: string | null;
+};
+
+export type SaveNoteInput = {
+  path?: string | null;
+  title: string;
+  category: string;
+  tags: string[];
+  related: string[];
+  body: string;
+};
+
+export type AttachedImage = {
+  markdown: string;
+  rel_src: string;
+};
