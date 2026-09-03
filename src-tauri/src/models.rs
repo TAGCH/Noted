@@ -44,6 +44,7 @@ pub struct LibraryState {
     pub categories: Vec<Category>,
     pub notes: Vec<NoteSummary>,
     pub ollama: OllamaStatus,
+    pub trash_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,4 +105,15 @@ pub struct AttachImageBytes {
 pub struct AttachedImage {
     pub markdown: String,
     pub rel_src: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrashItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub original_path: String,
+    pub deleted_at: String,
+    pub expires_at: String,
+    pub note_count: usize,
 }

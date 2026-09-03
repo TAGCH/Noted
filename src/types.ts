@@ -37,6 +37,7 @@ export type LibraryState = {
   categories: Category[];
   notes: NoteSummary[];
   ollama: OllamaStatus;
+  trash_count: number;
 };
 
 export type SearchHit = {
@@ -68,4 +69,14 @@ export type SaveNoteInput = {
 export type AttachedImage = {
   markdown: string;
   rel_src: string;
+};
+
+export type TrashItem = {
+  id: string;
+  kind: string;
+  title: string;
+  original_path: string;
+  deleted_at: string;
+  expires_at: string;
+  note_count: number;
 };

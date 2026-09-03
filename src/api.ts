@@ -6,6 +6,7 @@ import type {
   Note,
   SaveNoteInput,
   SearchHit,
+  TrashItem,
 } from "./types";
 
 export const api = {
@@ -15,6 +16,7 @@ export const api = {
   saveNote: (input: SaveNoteInput) => invoke<Note>("save_note", { input }),
   deleteNote: (path: string) => invoke<void>("delete_note", { path }),
   createCategory: (name: string) => invoke<string>("create_category", { name }),
+  deleteCategory: (name: string) => invoke<void>("delete_category", { name }),
   searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
   supportTemplate: () => invoke<string>("support_template"),
   seedExamples: () => invoke<LibraryState>("seed_examples"),
@@ -43,4 +45,8 @@ export const api = {
     }),
   readNoteImage: (notePath: string, src: string) =>
     invoke<string>("read_note_image", { notePath, note_path: notePath, src }),
+  listTrash: () => invoke<TrashItem[]>("list_trash"),
+  restoreTrash: (id: string) => invoke<void>("restore_trash", { id }),
+  emptyTrash: () => invoke<number>("empty_trash"),
+  purgeTrashItem: (id: string) => invoke<void>("purge_trash_item", { id }),
 };

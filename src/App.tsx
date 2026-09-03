@@ -2,7 +2,7 @@ import { ClipboardEvent, FormEvent, useEffect, useMemo, useRef, useState } from 
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "./api";
-import type { AskResult, LibraryState, Note, NoteSummary, SearchHit } from "./types";
+import type { AskResult, LibraryState, Note, NoteSummary, SearchHit, TrashItem } from "./types";
 import { markdownImage } from "./VaultImg";
 import { buildCategoryTree, inCategory } from "./categoryTree";
 import { FolderTree } from "./FolderTree";
@@ -47,6 +47,14 @@ export default function App() {
   const [relatedText, setRelatedText] = useState("");
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [confirm, setConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    action: () => Promise<void>;
+  } | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
 
   async function refresh(next?: LibraryState) {
     const state = next ?? (await api.loadLibrary());
@@ -197,12 +205,50 @@ export default function App() {
 
   async function removeNote() {
     if (!note) return;
-    if (!window.confirm(`ลบบทความ “${note.title}” ?`)) return;
-    await api.deleteNote(note.path);
-    setNote(null);
-    setDraft(null);
-    setSelected(null);
-    await refresh();
+    const target = note;
+    setConfirm({
+      title: "ย้ายโพสต์ไปถังขยะ",
+      message: `ย้าย “${target.title}” ไปถังขยะ กู้คืนได้ภายใน 7 วัน`,
+      action: async () => {
+        await api.deleteNote(target.path);
+        setNote(null);
+        setDraft(null);
+        setSelected(null);
+        await refresh();
+      },
+    });
+  }
+
+  async function removeCategory() {
+    if (category === "all") return;
+    const target = category;
+    const n = lib?.notes.filter((noteItem) => inCategory(noteItem.category, target)).length ?? 0;
+    setConfirm({
+      title: "ย้ายหมวดไปถังขยะ",
+      message: `ย้ายหมวด “${target}” รวมโฟลเดอร์ย่อย บทความ ${n} เรื่อง และรูปในโฟลเดอร์นี้ไปถังขยะ กู้คืนได้ภายใน 7 วัน`,
+      action: async () => {
+        await api.deleteCategory(target);
+        if (note && inCategory(note.category, target)) {
+          setNote(null);
+          setDraft(null);
+          setSelected(null);
+        }
+        const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "all";
+        setCategory(parent);
+        setSearch("");
+        setHits(null);
+        await refresh();
+      },
+    });
+  }
+
+  async function openTrash() {
+    setShowTrash(true);
+    try {
+      setTrashItems(await api.listTrash());
+    } catch (e) {
+      setError(String(e));
+    }
   }
 
   async function submitAsk(e: FormEvent) {
@@ -285,6 +331,14 @@ export default function App() {
           </button>
           <button className="secondary" onClick={() => setShowCat(true)}>
             {category === "all" ? "เพิ่มหมวด" : "เพิ่มหมวดย่อย"}
+          </button>
+          {category !== "all" && (
+            <button className="danger" onClick={() => removeCategory().catch((e) => setError(String(e)))}>
+              ลบหมวดนี้
+            </button>
+          )}
+          <button className="ghost" onClick={() => openTrash().catch((e) => setError(String(e)))}>
+            ถังขยะ{lib.trash_count ? ` (${lib.trash_count})` : ""}
           </button>
           <button className="ghost" onClick={() => api.pickVault().then(refresh)}>
             เลือกโฟลเดอร์คลัง
@@ -506,6 +560,108 @@ export default function App() {
             setShowCat(false);
           }}
         />
+      )}
+      {confirm && (
+        <div className="modal-bg" onClick={() => setConfirm(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>{confirm.title}</h2>
+            <p className="meta" style={{ lineHeight: 1.6 }}>{confirm.message}</p>
+            <div className="toolbar">
+              <button
+                className="danger"
+                onClick={async () => {
+                  const job = confirm.action;
+                  setConfirm(null);
+                  try {
+                    await job();
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+              >
+                {confirm.confirmLabel || "ยืนยัน ย้ายไปถังขยะ"}
+              </button>
+              <button className="secondary" onClick={() => setConfirm(null)}>
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showTrash && (
+        <div className="modal-bg" onClick={() => setShowTrash(false)}>
+          <div className="modal trash-modal" onClick={(e) => e.stopPropagation()}>
+            <h2>ถังขยะ</h2>
+            <p className="meta">รายการอยู่ในนี้ 7 วัน แล้วจะถูกลบถาวร — กู้คืนหรือเคลียร์ได้เอง</p>
+            {trashItems.length === 0 && <div className="empty">ถังขยะว่าง</div>}
+            {trashItems.map((item) => (
+              <div key={item.id} className="trash-row">
+                <div>
+                  <strong>{item.kind === "category" ? "หมวด" : "โพสต์"}: {item.title}</strong>
+                  <div className="meta">{item.original_path}</div>
+                  <div className="meta">หมดอายุ {item.expires_at.slice(0, 16).replace("T", " ")}</div>
+                </div>
+                <div className="toolbar">
+                  <button
+                    className="secondary"
+                    onClick={async () => {
+                      try {
+                        await api.restoreTrash(item.id);
+                        setTrashItems(await api.listTrash());
+                        await refresh();
+                      } catch (e) {
+                        setError(String(e));
+                      }
+                    }}
+                  >
+                    กู้คืน
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={() =>
+                      setConfirm({
+                        title: "ลบถาวร",
+                        message: `ลบ “${item.title}” ออกจากถังขยะถาวร ย้อนกลับไม่ได้`,
+                        confirmLabel: "ลบถาวร",
+                        action: async () => {
+                          await api.purgeTrashItem(item.id);
+                          setTrashItems(await api.listTrash());
+                          await refresh();
+                        },
+                      })
+                    }
+                  >
+                    ลบถาวร
+                  </button>
+                </div>
+              </div>
+            ))}
+            <div className="toolbar" style={{ marginTop: 16 }}>
+              {trashItems.length > 0 && (
+                <button
+                  className="danger"
+                  onClick={() =>
+                    setConfirm({
+                      title: "เคลียร์ถังขยะ",
+                      message: "ลบทุกรายการในถังขยะถาวร ย้อนกลับไม่ได้",
+                      confirmLabel: "เคลียร์ถังขยะ",
+                      action: async () => {
+                        await api.emptyTrash();
+                        setTrashItems([]);
+                        await refresh();
+                      },
+                    })
+                  }
+                >
+                  เคลียร์ถังขยะ
+                </button>
+              )}
+              <button className="secondary" onClick={() => setShowTrash(false)}>
+                ปิด
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

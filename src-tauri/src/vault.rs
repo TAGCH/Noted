@@ -245,9 +245,15 @@ pub fn save_note(vault: &Path, input: SaveNoteInput) -> Result<Note, String> {
 
 pub fn delete_note(vault: &Path, rel: &str) -> Result<(), String> {
     let abs = abs_note_path(vault, rel);
-    if abs.exists() {
-        fs::remove_file(&abs).map_err(|e| e.to_string())?;
-    }
+    let title = if abs.exists() {
+        fs::read_to_string(&abs)
+            .ok()
+            .map(|raw| note_parse::parse_note(&raw, &abs, vault).title)
+            .unwrap_or_else(|| rel.to_string())
+    } else {
+        rel.to_string()
+    };
+    crate::trash::trash_note(vault, rel, &title)?;
     let conn = db::open_db(vault)?;
     db::delete_note_index(&conn, rel)?;
     Ok(())
@@ -257,6 +263,12 @@ pub fn create_category(vault: &Path, name: &str) -> Result<String, String> {
     let name = sanitize_category(name);
     fs::create_dir_all(category_dir(vault, &name)).map_err(|e| e.to_string())?;
     Ok(name)
+}
+
+pub fn delete_category(vault: &Path, name: &str) -> Result<(), String> {
+    crate::trash::trash_category(vault, name)?;
+    rebuild_index(vault)?;
+    Ok(())
 }
 
 pub fn read_note_file(vault: &Path, rel: &str) -> Result<Note, String> {
@@ -277,6 +289,7 @@ pub fn state_payload(vault: PathBuf, ollama: crate::models::OllamaStatus) -> Res
         categories,
         notes,
         ollama,
+        trash_count: crate::trash::trash_count(&vault),
     })
 }
 
