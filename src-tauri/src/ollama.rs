@@ -23,8 +23,13 @@ struct EmbedResponse {
 }
 
 #[derive(Deserialize)]
-struct GenerateResponse {
-    response: Option<String>,
+struct ChatApiResponse {
+    message: Option<ChatApiMessage>,
+}
+
+#[derive(Deserialize)]
+struct ChatApiMessage {
+    content: Option<String>,
 }
 
 pub async fn status(preferred_chat: Option<&str>, preferred_embed: Option<&str>) -> OllamaStatus {
@@ -125,22 +130,44 @@ pub async fn embed_text(model: &str, text: &str) -> Result<Vec<f32>, String> {
     Err("embedding ว่าง".into())
 }
 
-pub async fn generate(model: &str, prompt: &str) -> Result<String, String> {
+pub async fn chat(model: &str, messages: &[serde_json::Value]) -> Result<String, String> {
     let client = client();
     let payload = serde_json::json!({
         "model": model,
-        "prompt": prompt,
+        "messages": messages,
         "stream": false,
-        "options": { "temperature": 0.2 }
+        "options": { "temperature": 0.1 }
     });
     let res = client
-        .post(format!("{OLLAMA}/api/generate"))
+        .post(format!("{OLLAMA}/api/chat"))
         .json(&payload)
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    let body: GenerateResponse = res.json().await.map_err(|e| e.to_string())?;
-    Ok(body.response.unwrap_or_default().trim().to_string())
+    let body: ChatApiResponse = res.json().await.map_err(|e| e.to_string())?;
+    Ok(body
+        .message
+        .and_then(|m| m.content)
+        .unwrap_or_default()
+        .trim()
+        .to_string())
+}
+
+pub async fn answer_in_thai(
+    model: &str,
+    system: &str,
+    user_query: &str,
+) -> Result<String, String> {
+    let messages = vec![
+        serde_json::json!({ "role": "system", "content": system }),
+        serde_json::json!({
+            "role": "user",
+            "content": format!(
+                "{user_query}\n\nReply in Thai only. Do not use Chinese. Technical English terms are allowed."
+            )
+        }),
+    ];
+    chat(model, &messages).await
 }
 
 pub async fn index_embeddings(vault: &Path, model: &str) -> Result<usize, String> {
@@ -201,17 +228,108 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+fn expand_terms(terms: &[String]) -> Vec<String> {
+    const SYN: &[(&str, &[&str])] = &[
+        ("ชำระ", &["ชำระเงิน", "จ่ายเงิน", "โอนเงิน", "สลิป", "invoice", "payment", "billing", "pay"]),
+        ("จ่าย", &["ชำระ", "โอน"]),
+        ("invoice", &["ชำระ", "บิล", "ใบแจ้งหนี้"]),
+        ("payment", &["ชำระ", "โอน"]),
+        ("billing", &["ชำระ", "บิล"]),
+        ("dns", &["ดีเอ็นเอส", "เนมเซิร์ฟเวอร์", "nameserver"]),
+        ("ssl", &["ใบรับรอง", "https"]),
+        ("email", &["อีเมล", "เมล"]),
+        ("อีเมล", &["email", "mail"]),
+        ("โดเมน", &["domain"]),
+        ("domain", &["โดเมน"]),
+        ("wordpress", &["เวิร์ดเพรส", "wp-admin"]),
+        ("เวิร์ดเพรส", &["wordpress", "wp-admin"]),
+        ("โฮสติ้ง", &["hosting"]),
+        ("hosting", &["โฮสติ้ง"]),
+    ];
+    let mut out = terms.to_vec();
+    let mut seen: std::collections::HashSet<String> =
+        terms.iter().map(|t| t.to_lowercase()).collect();
+    for term in terms {
+        let key = term.to_lowercase();
+        for (src, extras) in SYN {
+            if key == *src {
+                for extra in *extras {
+                    if seen.insert((*extra).to_string()) {
+                        out.push((*extra).to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn topic_markers(query: &str) -> Vec<&'static str> {
+    let q = query.to_lowercase();
+    let groups: &[(&[&str], &[&str])] = &[
+        (
+            &["wordpress", "เวิร์ดเพรส", "wp-admin"],
+            &["wordpress", "เวิร์ดเพรส", "wp-admin"],
+        ),
+        (
+            &["invoice", "ชำระ", "สลิป", "billing", "payment"],
+            &["invoice", "ชำระ", "สลิป", "billing", "payment", "ใบแจ้งหนี้"],
+        ),
+        (&["โดเมน", "domain"], &["โดเมน", "domain"]),
+        (&["อีเมล", "email", "เมลเด้ง", "spf", "dkim"], &["อีเมล", "email", "spf", "dkim", "เมล"]),
+        (&["ssl", "https", "ใบรับรอง"], &["ssl", "https", "ใบรับรอง"]),
+        (&["โฮสติ้ง", "hosting"], &["โฮสติ้ง", "hosting"]),
+        (&["vps"], &["vps"]),
+        (&["dns", "ดีเอ็นเอส", "เนมเซิร์ฟเวอร์"], &["dns", "ดีเอ็นเอส", "เนมเซิร์ฟเวอร์", "nameserver"]),
+        (&["template", "เทมเพลต"], &["template", "เทมเพลต"]),
+    ];
+    let mut markers = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (needles, note_marks) in groups {
+        if needles.iter().any(|n| q.contains(&n.to_lowercase())) {
+            for m in *note_marks {
+                if seen.insert(*m) {
+                    markers.push(*m);
+                }
+            }
+        }
+    }
+    markers
+}
+
+fn note_matches_markers(note: &Note, markers: &[&str]) -> bool {
+    if markers.is_empty() {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {} {} {}",
+        note.title,
+        note.category,
+        note.tags.join(" "),
+        note.path,
+        note.body.chars().take(2000).collect::<String>()
+    )
+    .to_lowercase();
+    markers.iter().any(|m| hay.contains(&m.to_lowercase()))
+}
+
 pub async fn retrieve(
     vault: &Path,
     query: &str,
     embed_model: Option<&str>,
 ) -> Result<(Vec<NoteSummary>, bool), String> {
+    let terms = expand_terms(&db::query_terms(query));
+    let markers = topic_markers(query);
     let mut ranked: Vec<(f32, String)> = Vec::new();
     {
         let conn = db::open_db(vault)?;
         let fts = db::search_notes(&conn, query)?;
-        for (i, hit) in fts.iter().take(10).enumerate() {
-            ranked.push((1.2 - (i as f32 * 0.05), hit.path.clone()));
+        for (i, hit) in fts.iter().take(12).enumerate() {
+            ranked.push((2.4 - (i as f32 * 0.08), hit.path.clone()));
+        }
+        let lexical = db::rank_notes_by_terms(&conn, &terms)?;
+        for (i, (score, path)) in lexical.into_iter().take(12).enumerate() {
+            ranked.push((score + 1.5 - (i as f32 * 0.05), path));
         }
     }
 
@@ -226,10 +344,16 @@ pub async fn retrieve(
             let mut scored: Vec<(f32, String)> = stored
                 .into_iter()
                 .map(|e| (cosine(&qvec, &e.vector), e.path))
-                .filter(|(s, _)| *s > 0.25)
                 .collect();
             scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            for (score, path) in scored.into_iter().take(10) {
+            let min_keep = if ranked.is_empty() { 0.08 } else { 0.22 };
+            for (i, (score, path)) in scored.into_iter().take(8).enumerate() {
+                if score < min_keep && i >= 2 {
+                    continue;
+                }
+                if score < 0.12 {
+                    continue;
+                }
                 ranked.push((score + 0.15, path));
             }
         }
@@ -244,6 +368,9 @@ pub async fn retrieve(
             continue;
         }
         if let Some(note) = db::get_note(&conn, &path)? {
+            if !note_matches_markers(&note, &markers) {
+                continue;
+            }
             related.push(NoteSummary {
                 path: note.path,
                 slug: note.slug,
@@ -261,20 +388,30 @@ pub async fn retrieve(
     Ok((related, used_embeddings))
 }
 
-pub fn build_prompt(query: &str, notes: &[Note]) -> String {
+pub fn build_system_prompt(notes: &[Note]) -> String {
     let mut ctx = String::new();
-    for note in notes {
-        ctx.push_str(&format!(
-            "### {} (หมวด: {}, ไฟล์: {})\n{}\n\n",
-            note.title, note.category, note.path, note.body
-        ));
+    if notes.is_empty() {
+        ctx.push_str("(ยังไม่พบบทความที่ตรงกับคำถามในคลัง)\n");
+    } else {
+        for note in notes {
+            let mut body = note.body.clone();
+            if body.chars().count() > 4500 {
+                body = body.chars().take(4500).collect();
+            }
+            ctx.push_str(&format!(
+                "### {} (หมวด: {}, ไฟล์: {})\n{}\n\n",
+                note.title, note.category, note.path, body
+            ));
+        }
     }
     format!(
-        "คุณเป็นผู้ช่วย Technical Support ด้าน Domain, DNS, Email, SSL, Hosting และ WordPress\n\
-ตอบจากคลังความรู้ด้านล่างเท่านั้น ห้ามแต่งขั้นตอนที่ไม่มีในคลัง\n\
-ถ้าข้อมูลไม่พอ ให้บอกตรงๆ ว่าคู่มือยังไม่มี และชี้บทความที่ใกล้เคียง\n\
-ตอบภาษาไทย กระชับ เป็นขั้นตอน\n\
-ท้ายคำตอบให้ลิสต์ชื่อบทความที่ใช้\n\n\
-คลังความรู้:\n{ctx}\nเคส/คำค้น:\n{query}\n"
+        "คุณเป็นผู้ช่วย Technical Support ของคลังคู่มือ SupportKB (Domain, DNS, Email, SSL, Hosting, WordPress)\n\
+Language rule (must follow): Reply in Thai only. Never reply in Chinese. Never use CJK ideographs.\n\
+ศัพท์เทคนิคภาษาอังกฤษใช้ได้ เช่น DNS, SPF, SSL, invoice, template\n\
+คุยต่อเนื่องได้ ถามกลับได้ถ้าข้อมูลไม่พอ\n\
+ใช้เฉพาะคลังด้านล่าง ห้ามแต่งขั้นตอนที่ไม่มีในคลัง\n\
+ถ้าคลังไม่ครอบคลุม ให้บอกตรงๆ และชี้บทความที่ใกล้เคียงถ้ามี\n\
+ท้ายคำตอบลิสต์ชื่อบทความที่ใช้ เป็นภาษาไทย\n\n\
+คลังความรู้ที่ดึงมาครั้งนี้:\n{ctx}"
     )
 }

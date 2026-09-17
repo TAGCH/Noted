@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AskResult,
   AttachedImage,
+  ChatTurn,
   LibraryState,
   Note,
   SaveNoteInput,
@@ -21,6 +22,7 @@ export const api = {
   supportTemplate: () => invoke<string>("support_template"),
   seedExamples: () => invoke<LibraryState>("seed_examples"),
   askCase: (query: string) => invoke<AskResult>("ask_case", { query }),
+  chatCase: (messages: ChatTurn[]) => invoke<AskResult>("chat_case", { messages }),
   pickAttachImage: (category: string, notePath?: string | null) =>
     invoke<AttachedImage | null>("pick_attach_image", {
       category,
@@ -49,4 +51,12 @@ export const api = {
   restoreTrash: (id: string) => invoke<void>("restore_trash", { id }),
   emptyTrash: () => invoke<number>("empty_trash"),
   purgeTrashItem: (id: string) => invoke<void>("purge_trash_item", { id }),
+  renameCategory: (from: string, name: string) =>
+    invoke<string>("rename_category", { from, name }),
+  moveCategory: (from: string, newParent: string) =>
+    invoke<string>("move_category", { from, newParent, new_parent: newParent }),
+  renameNote: (path: string, title: string) => invoke<Note>("rename_note", { path, title }),
+  moveNote: (path: string, category: string) => invoke<Note>("move_note", { path, category }),
+  toggleStarNote: (path: string) => invoke<boolean>("toggle_star_note", { path }),
+  toggleStarCategory: (name: string) => invoke<boolean>("toggle_star_category", { name }),
 };

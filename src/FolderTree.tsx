@@ -1,60 +1,194 @@
+import { DragEvent, useState } from "react";
 import type { CatNode } from "./categoryTree";
+import { beginDrag, endDrag, isInvalidCategoryDrop, readDrag } from "./dnd";
 
 export function FolderTree({
   nodes,
   selected,
   expanded,
+  starred,
   onSelect,
   onToggle,
+  onStar,
+  onDropNote,
+  onDropCategory,
+  onEnsureOpen,
   depth = 0,
 }: {
   nodes: CatNode[];
   selected: string;
   expanded: Record<string, boolean>;
+  starred: Set<string>;
   onSelect: (path: string) => void;
   onToggle: (path: string) => void;
+  onStar: (path: string) => void;
+  onDropNote: (notePath: string, category: string) => void;
+  onDropCategory: (from: string, newParent: string) => void;
+  onEnsureOpen: (path: string) => void;
   depth?: number;
 }) {
   return (
     <>
-      {nodes.map((node) => {
-        const open = expanded[node.path] ?? depth < 1;
-        const hasKids = node.children.length > 0;
-        return (
-          <div key={node.path}>
-            <div
-              className={`tree-row ${selected === node.path ? "active" : ""}`}
-              style={{ paddingLeft: 8 + depth * 14 }}
-            >
-              <button
-                type="button"
-                className="chevron"
-                aria-label={open ? "พับ" : "ขยาย"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (hasKids) onToggle(node.path);
-                }}
-              >
-                {hasKids ? (open ? "▾" : "▸") : "·"}
-              </button>
-              <button type="button" className="cat-label" onClick={() => onSelect(node.path)}>
-                <span>{node.name}</span>
-                <small>{node.count}</small>
-              </button>
-            </div>
-            {hasKids && open && (
-              <FolderTree
-                nodes={node.children}
-                selected={selected}
-                expanded={expanded}
-                onSelect={onSelect}
-                onToggle={onToggle}
-                depth={depth + 1}
-              />
-            )}
-          </div>
-        );
-      })}
+      {nodes.map((node) => (
+        <FolderRow
+          key={node.path}
+          node={node}
+          selected={selected}
+          expanded={expanded}
+          starred={starred}
+          depth={depth}
+          onSelect={onSelect}
+          onToggle={onToggle}
+          onStar={onStar}
+          onDropNote={onDropNote}
+          onDropCategory={onDropCategory}
+          onEnsureOpen={onEnsureOpen}
+        />
+      ))}
     </>
+  );
+}
+
+function FolderRow({
+  node,
+  selected,
+  expanded,
+  starred,
+  depth,
+  onSelect,
+  onToggle,
+  onStar,
+  onDropNote,
+  onDropCategory,
+  onEnsureOpen,
+}: {
+  node: CatNode;
+  selected: string;
+  expanded: Record<string, boolean>;
+  starred: Set<string>;
+  depth: number;
+  onSelect: (path: string) => void;
+  onToggle: (path: string) => void;
+  onStar: (path: string) => void;
+  onDropNote: (notePath: string, category: string) => void;
+  onDropCategory: (from: string, newParent: string) => void;
+  onEnsureOpen: (path: string) => void;
+}) {
+  const open = expanded[node.path] ?? depth < 1;
+  const hasKids = node.children.length > 0;
+  const isStarred = starred.has(node.path);
+  const [dropOver, setDropOver] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  function allowDrop(e: DragEvent) {
+    const item = readDrag(e);
+    if (!item) return false;
+    if (item.type === "category" && isInvalidCategoryDrop(item.path, node.path)) return false;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    return true;
+  }
+
+  return (
+    <div>
+      <div
+        className={`tree-row ${selected === node.path ? "active" : ""} ${dropOver ? "drop-over" : ""} ${dragging ? "dragging" : ""}`}
+        style={{ paddingLeft: 8 + depth * 14 }}
+        draggable
+        onDragStart={(e) => {
+          beginDrag({ type: "category", path: node.path }, e);
+          setDragging(true);
+        }}
+        onDragEnd={() => {
+          endDrag();
+          setDragging(false);
+          setDropOver(false);
+        }}
+        onDragEnter={(e) => {
+          if (allowDrop(e)) {
+            setDropOver(true);
+            onEnsureOpen(node.path);
+          }
+        }}
+        onDragOver={(e) => {
+          if (allowDrop(e)) setDropOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropOver(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setDropOver(false);
+          const data = readDrag(e);
+          if (!data) return;
+          if (data.type === "note") onDropNote(data.path, node.path);
+          if (data.type === "category" && !isInvalidCategoryDrop(data.path, node.path)) {
+            onDropCategory(data.path, node.path);
+          }
+        }}
+      >
+        <button
+          type="button"
+          className="chevron"
+          draggable={false}
+          aria-label={open ? "พับ" : "ขยาย"}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (hasKids) onToggle(node.path);
+          }}
+        >
+          {hasKids ? (open ? "▾" : "▸") : "·"}
+        </button>
+        <span className="drag-grip" title="ลากเพื่อย้ายหมวด" aria-hidden>
+          ⋮⋮
+        </span>
+        <div
+          className="cat-label"
+          role="button"
+          tabIndex={0}
+          onClick={() => onSelect(node.path)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onSelect(node.path);
+            }
+          }}
+        >
+          <span>
+            {isStarred ? "★ " : ""}
+            {node.name}
+          </span>
+          <small>{node.count}</small>
+        </div>
+        <button
+          type="button"
+          className={`star-btn ${isStarred ? "on" : ""}`}
+          draggable={false}
+          title={isStarred ? "เอาดาวออก" : "ติดดาว"}
+          onClick={(e) => {
+            e.stopPropagation();
+            onStar(node.path);
+          }}
+        >
+          {isStarred ? "★" : "☆"}
+        </button>
+      </div>
+      {hasKids && open && (
+        <FolderTree
+          nodes={node.children}
+          selected={selected}
+          expanded={expanded}
+          starred={starred}
+          onSelect={onSelect}
+          onToggle={onToggle}
+          onStar={onStar}
+          onDropNote={onDropNote}
+          onDropCategory={onDropCategory}
+          onEnsureOpen={onEnsureOpen}
+          depth={depth + 1}
+        />
+      )}
+    </div>
   );
 }

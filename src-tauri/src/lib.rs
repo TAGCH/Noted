@@ -2,13 +2,14 @@ mod db;
 mod models;
 mod note_parse;
 mod ollama;
+mod organize;
 mod seed;
 mod trash;
 mod vault;
 
 use models::{
-    AskResult, AttachImageBytes, AttachedImage, LibraryState, Note, SaveNoteInput, SearchHit,
-    TrashItem,
+    AskResult, AttachImageBytes, AttachedImage, ChatTurn, LibraryState, Note, SaveNoteInput,
+    SearchHit, TrashItem,
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -107,10 +108,169 @@ async fn seed_examples(app: AppHandle) -> Result<LibraryState, String> {
     load_library(app).await
 }
 
+fn contains_cjk(text: &str) -> bool {
+    text.chars().any(|c| {
+        let u = c as u32;
+        (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u)
+    })
+}
+
+fn drop_cjk_lines(text: &str) -> String {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !contains_cjk(line))
+        .collect();
+    kept.join("\n").trim().to_string()
+}
+
+fn strip_cjk_chars(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            let u = *c as u32;
+            !(0x4E00..=0x9FFF).contains(&u) && !(0x3400..=0x4DBF).contains(&u)
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn force_thai_text(text: &str) -> String {
+    if !contains_cjk(text) {
+        return text.to_string();
+    }
+    let lines = drop_cjk_lines(text);
+    if !lines.is_empty() && !contains_cjk(&lines) {
+        return lines;
+    }
+    let stripped = strip_cjk_chars(text);
+    if stripped.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) && stripped.chars().count() >= 12
+    {
+        return stripped;
+    }
+    "โมเดลตอบผิดภาษา กรุณาพิมพ์คำถามอีกครั้งเป็นภาษาไทย".into()
+}
+
+fn topic_group(text: &str) -> Option<&'static str> {
+    let q = text.to_lowercase();
+    let groups: &[(&str, &[&str])] = &[
+        ("wp", &["wordpress", "เวิร์ดเพรส", "wp-admin"]),
+        ("pay", &["invoice", "ชำระ", "สลิป", "billing", "payment"]),
+        ("domain", &["โดเมน", "domain"]),
+        ("mail", &["อีเมล", "email", "เมล", "spf", "dkim"]),
+        ("ssl", &["ssl", "https", "ใบรับรอง"]),
+        ("host", &["โฮสติ้ง", "hosting", "vps"]),
+        ("dns", &["dns", "ดีเอ็นเอส", "เนมเซิร์ฟเวอร์"]),
+        ("tpl", &["template", "เทมเพลต"]),
+    ];
+    groups
+        .iter()
+        .find(|(_, keys)| keys.iter().any(|k| q.contains(k)))
+        .map(|(id, _)| *id)
+}
+
+fn topic_shifted(messages: &[ChatTurn]) -> bool {
+    let users: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .collect();
+    if users.len() < 2 {
+        return false;
+    }
+    match (
+        topic_group(users[users.len() - 2]),
+        topic_group(users[users.len() - 1]),
+    ) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
+}
+
+fn retrieval_query(messages: &[ChatTurn]) -> String {
+    let users: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .collect();
+    let Some(latest) = users.last().copied() else {
+        return String::new();
+    };
+    if users.len() == 1 || has_topic_keyword(latest) || !looks_like_followup(latest) {
+        return latest.to_string();
+    }
+    let start = users.len().saturating_sub(2);
+    users[start..].join("\n")
+}
+
+fn has_topic_keyword(text: &str) -> bool {
+    let q = text.to_lowercase();
+    [
+        "wordpress",
+        "เวิร์ดเพรส",
+        "wp-admin",
+        "invoice",
+        "ชำระ",
+        "โดเมน",
+        "domain",
+        "email",
+        "อีเมล",
+        "ssl",
+        "hosting",
+        "โฮสติ้ง",
+        "vps",
+        "dns",
+        "เมล",
+        "สลิป",
+        "template",
+        "เทมเพลต",
+    ]
+    .iter()
+    .any(|k| q.contains(k))
+}
+
+fn looks_like_followup(text: &str) -> bool {
+    let t = text.trim();
+    if t.chars().count() <= 18 {
+        return true;
+    }
+    [
+        "แล้ว",
+        "ต่อจาก",
+        "อันนั้น",
+        "อันนี้",
+        "ขั้นตอน",
+        "ข้อที่",
+        "ทำยังไง",
+        "เพิ่มเติม",
+        "หมายถึง",
+        "ข้างบน",
+        "ที่ว่า",
+        "อีกที",
+    ]
+    .iter()
+    .any(|c| t.contains(c))
+}
+
 #[tauri::command]
 async fn ask_case(app: AppHandle, query: String) -> Result<AskResult, String> {
+    chat_case(
+        app,
+        vec![ChatTurn {
+            role: "user".into(),
+            content: query,
+        }],
+    )
+    .await
+}
+
+#[tauri::command]
+async fn chat_case(app: AppHandle, messages: Vec<ChatTurn>) -> Result<AskResult, String> {
     let vault = vault::resolve_vault(&app)?;
-    vault::rebuild_index(&vault)?;
+    let query = retrieval_query(&messages);
+    if query.trim().is_empty() {
+        return Err("พิมพ์คำถามก่อน".into());
+    }
     let cfg = vault::load_config(&app);
     let status = ollama::status(cfg.chat_model.as_deref(), cfg.embed_model.as_deref()).await;
     if let Some(embed) = status.embed_model.as_deref() {
@@ -119,41 +279,87 @@ async fn ask_case(app: AppHandle, query: String) -> Result<AskResult, String> {
     let (related, used_embeddings) =
         ollama::retrieve(&vault, &query, status.embed_model.as_deref()).await?;
     let conn = db::open_db(&vault)?;
-    if related.is_empty() {
-        return Ok(AskResult {
-            answer: "ยังไม่พบบทความที่เกี่ยวข้องในคลัง — ลองค้นคำอื่น หรือเพิ่มโพสต์ใหม่ในหมวดที่ถูก".into(),
-            related,
-            ollama_ok: status.reachable,
-            used_embeddings,
-            error: None,
-        });
+    let mut notes = Vec::new();
+    for item in &related {
+        if let Ok(Some(note)) = db::get_note(&conn, &item.path) {
+            notes.push(note);
+        }
     }
     if let Some(model) = status.chat_model.clone() {
-        let mut notes = Vec::new();
-        for item in &related {
-            if let Ok(Some(note)) = db::get_note(&conn, &item.path) {
-                notes.push(note);
+        let system_prompt = ollama::build_system_prompt(&notes);
+        let mut payload = vec![serde_json::json!({
+            "role": "system",
+            "content": system_prompt
+        })];
+        let hist: Vec<&ChatTurn> = messages
+            .iter()
+            .filter(|m| m.role == "user" || m.role == "assistant")
+            .collect();
+        let start = if topic_shifted(&messages) {
+            hist.iter().rposition(|m| m.role == "user").unwrap_or(0)
+        } else {
+            hist.len().saturating_sub(16)
+        };
+        for (i, m) in hist[start..].iter().enumerate() {
+            let role = if m.role == "assistant" {
+                "assistant"
+            } else {
+                "user"
+            };
+            if role == "assistant" && contains_cjk(&m.content) {
+                continue;
             }
+            let mut content = m.content.clone();
+            if role == "user" && i + start == hist.len() - 1 {
+                content.push_str(
+                    "\n\nReply in Thai only. Do not use Chinese. Technical English terms are allowed.",
+                );
+            }
+            payload.push(serde_json::json!({ "role": role, "content": content }));
         }
-        let prompt = ollama::build_prompt(&query, &notes);
-        match ollama::generate(&model, &prompt).await {
-            Ok(answer) => Ok(AskResult {
-                answer,
-                related,
-                ollama_ok: true,
-                used_embeddings,
-                error: None,
-            }),
+        match ollama::chat(&model, &payload).await {
+            Ok(mut answer) => {
+                if contains_cjk(&answer) {
+                    if let Ok(retry) = ollama::answer_in_thai(&model, &system_prompt, &query).await {
+                        if !retry.trim().is_empty() {
+                            answer = retry;
+                        }
+                    }
+                }
+                answer = force_thai_text(&answer);
+                Ok(AskResult {
+                    answer,
+                    related,
+                    ollama_ok: true,
+                    used_embeddings,
+                    error: None,
+                })
+            }
             Err(err) => Ok(AskResult {
-                answer: format!(
-                    "เรียกโมเดลไม่สำเร็จ จึงแสดงเฉพาะหน้าที่เกี่ยวข้อง\n\n{err}"
-                ),
+                answer: if related.is_empty() {
+                    format!("เรียกโมเดลไม่สำเร็จ และยังไม่พบบทความที่เกี่ยวข้อง\n\n{err}")
+                } else {
+                    format!(
+                        "เรียกโมเดลไม่สำเร็จ จึงแสดงเฉพาะหน้าที่เกี่ยวข้อง\n\n{err}"
+                    )
+                },
                 related,
                 ollama_ok: false,
                 used_embeddings,
                 error: Some(err),
             }),
         }
+    } else if related.is_empty() {
+        Ok(AskResult {
+            answer: format!(
+                "{}\n\nยังไม่พบบทความที่เกี่ยวข้องในคลัง — ลองค้นคำอื่น หรือเพิ่มโพสต์ในหมวดที่ถูก",
+                status.message
+            ),
+            related,
+            ollama_ok: status.reachable,
+            used_embeddings,
+            error: None,
+        })
     } else {
         let titles: Vec<String> = related.iter().map(|n| format!("- {}", n.title)).collect();
         Ok(AskResult {
@@ -238,9 +444,46 @@ fn purge_trash_item(app: AppHandle, id: String) -> Result<(), String> {
     trash::purge_one(&vault, &id)
 }
 
+#[tauri::command]
+fn rename_category(app: AppHandle, from: String, name: String) -> Result<String, String> {
+    let vault = vault::resolve_vault(&app)?;
+    organize::rename_category(&vault, &from, &name)
+}
+
+#[tauri::command]
+fn move_category(app: AppHandle, from: String, new_parent: String) -> Result<String, String> {
+    let vault = vault::resolve_vault(&app)?;
+    organize::move_category(&vault, &from, &new_parent)
+}
+
+#[tauri::command]
+fn rename_note(app: AppHandle, path: String, title: String) -> Result<Note, String> {
+    let vault = vault::resolve_vault(&app)?;
+    organize::rename_note(&vault, &path, &title)
+}
+
+#[tauri::command]
+fn move_note(app: AppHandle, path: String, category: String) -> Result<Note, String> {
+    let vault = vault::resolve_vault(&app)?;
+    organize::move_note(&vault, &path, &category)
+}
+
+#[tauri::command]
+fn toggle_star_note(app: AppHandle, path: String) -> Result<bool, String> {
+    let vault = vault::resolve_vault(&app)?;
+    organize::toggle_star_note(&vault, &path)
+}
+
+#[tauri::command]
+fn toggle_star_category(app: AppHandle, name: String) -> Result<bool, String> {
+    let vault = vault::resolve_vault(&app)?;
+    organize::toggle_star_category(&vault, &name)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             load_library,
@@ -255,13 +498,20 @@ pub fn run() {
             support_template,
             seed_examples,
             ask_case,
+            chat_case,
             pick_attach_image,
             attach_image_bytes,
             read_note_image,
             list_trash,
             restore_trash,
             empty_trash,
-            purge_trash_item
+            purge_trash_item,
+            rename_category,
+            move_category,
+            rename_note,
+            move_note,
+            toggle_star_note,
+            toggle_star_category
         ])
         .setup(|app| {
             let _ = app.path().app_config_dir();

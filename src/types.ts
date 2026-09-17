@@ -38,6 +38,8 @@ export type LibraryState = {
   notes: NoteSummary[];
   ollama: OllamaStatus;
   trash_count: number;
+  starred_notes: string[];
+  starred_categories: string[];
 };
 
 export type SearchHit = {
@@ -55,6 +57,11 @@ export type AskResult = {
   ollama_ok: boolean;
   used_embeddings: boolean;
   error: string | null;
+};
+
+export type ChatTurn = {
+  role: "user" | "assistant";
+  content: string;
 };
 
 export type SaveNoteInput = {

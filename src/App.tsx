@@ -1,17 +1,31 @@
-import { ClipboardEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { ClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { AskResult, LibraryState, Note, NoteSummary, SearchHit, TrashItem } from "./types";
-import { markdownImage } from "./VaultImg";
+import type { LibraryState, NoteSummary, SearchHit, TrashItem } from "./types";
 import { buildCategoryTree, inCategory } from "./categoryTree";
 import { FolderTree } from "./FolderTree";
+import { ChatPage } from "./ChatPage";
+import { beginDrag, endDrag, readDrag } from "./dnd";
+import { ReaderPane, emptyPane, isPaneDirty, paneFromNote, type PaneState } from "./ReaderPane";
+import { Sash, clamp, useStoredBool, useStoredNumber } from "./splitter";
 
 function splitList(raw: string): string[] {
   return raw
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function sortNotes(notes: NoteSummary[], starred: Set<string>): NoteSummary[] {
+  return [...notes].sort((a, b) => {
+    const as = starred.has(a.path) ? 0 : 1;
+    const bs = starred.has(b.path) ? 0 : 1;
+    if (as !== bs) return as - bs;
+    return a.title.localeCompare(b.title, "th");
+  });
+}
+
+function lastSeg(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -31,21 +45,22 @@ export default function App() {
   const [lib, setLib] = useState<LibraryState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<string | "all">("all");
-  const [selected, setSelected] = useState<string | null>(null);
-  const [note, setNote] = useState<Note | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<Note | null>(null);
+  const [split, setSplit] = useState(false);
+  const [activePane, setActivePane] = useState<0 | 1>(0);
+  const [panes, setPanes] = useState<[PaneState, PaneState]>(() => [emptyPane(), emptyPane()]);
   const [search, setSearch] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
-  const [ask, setAsk] = useState("");
-  const [askResult, setAskResult] = useState<AskResult | null>(null);
-  const [asking, setAsking] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [view, setView] = useState<"library" | "chat">("library");
+  const [savingPane, setSavingPane] = useState<0 | 1 | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [showCat, setShowCat] = useState(false);
-  const [tagsText, setTagsText] = useState("");
-  const [relatedText, setRelatedText] = useState("");
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const bodyRef0 = useRef<HTMLTextAreaElement>(null);
+  const bodyRef1 = useRef<HTMLTextAreaElement>(null);
+  const [sidebarW, setSidebarW] = useStoredNumber("skb-sidebar-w", 260, 180, 480);
+  const [listW, setListW] = useStoredNumber("skb-list-w", 300, 180, 520);
+  const [splitRatio, setSplitRatio] = useStoredNumber("skb-split-ratio", 0.5, 0.22, 0.78);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const editorsRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [confirm, setConfirm] = useState<{
     title: string;
@@ -55,6 +70,26 @@ export default function App() {
   } | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [rootDropOver, setRootDropOver] = useState(false);
+  const [prompt, setPrompt] = useState<{
+    title: string;
+    label: string;
+    value: string;
+    options?: { value: string; label: string }[];
+    submitLabel?: string;
+    onSubmit: (value: string) => Promise<void>;
+  } | null>(null);
+  const [autoSave, setAutoSave] = useStoredBool("skb-autosave", false);
+  const [unsaved, setUnsaved] = useState<{
+    titles: string[];
+    proceed: () => void | Promise<void>;
+    saveIds: (0 | 1)[];
+  } | null>(null);
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
+  const autoSaveRef = useRef(autoSave);
+  autoSaveRef.current = autoSave;
+  const saveDraftRef = useRef<(id: 0 | 1, stayEditing: boolean) => Promise<void>>(async () => {});
 
   async function refresh(next?: LibraryState) {
     const state = next ?? (await api.loadLibrary());
@@ -79,21 +114,166 @@ export default function App() {
     return () => clearTimeout(t);
   }, [search]);
 
-  async function openNote(path: string) {
-    const n = await api.getNote(path);
-    setSelected(path);
-    setNote(n);
-    setDraft(n);
-    setTagsText(n.tags.join(", "));
-    setRelatedText(n.related.join(", "));
-    setEditing(false);
-    setAskResult(null);
+  async function saveDraft(id: 0 | 1, stayEditing = false) {
+    const pane = panesRef.current[id];
+    if (!pane.draft) return;
+    const snap = {
+      title: pane.draft.title,
+      category: pane.draft.category,
+      body: pane.draft.body,
+      tagsText: pane.tagsText,
+      relatedText: pane.relatedText,
+      path: pane.draft.path,
+    };
+    setSavingPane(id);
+    try {
+      const saved = await api.saveNote({
+        path: snap.path || null,
+        title: snap.title,
+        category: snap.category,
+        tags: splitList(snap.tagsText),
+        related: splitList(snap.relatedText),
+        body: snap.body,
+      });
+      const state = await refresh();
+      setPanes((prev) => {
+        const cur = prev[id];
+        if (!cur.draft) return prev;
+        const unchanged =
+          cur.draft.title === snap.title &&
+          cur.draft.category === snap.category &&
+          cur.draft.body === snap.body &&
+          cur.tagsText === snap.tagsText &&
+          cur.relatedText === snap.relatedText;
+        const next: [PaneState, PaneState] = [prev[0], prev[1]];
+        if (unchanged) {
+          const applied = paneFromNote(saved);
+          applied.editing = stayEditing;
+          next[id] = applied;
+        } else {
+          next[id] = {
+            ...cur,
+            note: saved,
+            path: saved.path,
+            draft: { ...cur.draft, path: saved.path },
+          };
+        }
+        return next;
+      });
+      if (state && !state.categories.find((c) => c.name === saved.category)) {
+        await refresh();
+      }
+    } catch (e) {
+      setError(String(e));
+      throw e;
+    } finally {
+      setSavingPane(null);
+    }
   }
+  saveDraftRef.current = saveDraft;
+
+  async function requestLeave(ids: (0 | 1)[], proceed: () => void | Promise<void>) {
+    const dirty = ids.filter((id) => isPaneDirty(panesRef.current[id]));
+    if (!dirty.length) {
+      await proceed();
+      return;
+    }
+    if (autoSaveRef.current) {
+      try {
+        for (const id of dirty) {
+          await saveDraftRef.current(id, true);
+        }
+        await proceed();
+      } catch (e) {
+        setError(String(e));
+      }
+      return;
+    }
+    setUnsaved({
+      titles: dirty.map((id) => panesRef.current[id].draft?.title || "โพสต์ที่ยังไม่มีชื่อ"),
+      saveIds: dirty,
+      proceed,
+    });
+  }
+
+  async function loadInto(id: 0 | 1, path: string) {
+    const current = panesRef.current[id];
+    if (current.path === path) {
+      setActivePane(id);
+      return;
+    }
+    const n = await api.getNote(path);
+    setPanes((prev) => {
+      const next: [PaneState, PaneState] = [prev[0], prev[1]];
+      next[id] = paneFromNote(n);
+      return next;
+    });
+    setActivePane(id);
+  }
+
+  async function openNote(path: string) {
+    const id = activePane;
+    if (panesRef.current[id].path === path) {
+      setActivePane(id);
+      return;
+    }
+    await requestLeave([id], () => loadInto(id, path));
+  }
+
+  async function openToSide(path: string) {
+    const other: 0 | 1 = activePane === 0 ? 1 : 0;
+    if (panesRef.current[other].path === path) {
+      setSplit(true);
+      setActivePane(other);
+      return;
+    }
+    await requestLeave([other], async () => {
+      setSplit(true);
+      await loadInto(other, path);
+    });
+  }
+
+  function patchPane(id: 0 | 1, patch: Partial<PaneState>) {
+    setPanes((prev) => {
+      const next: [PaneState, PaneState] = [prev[0], prev[1]];
+      next[id] = { ...prev[id], ...patch };
+      return next;
+    });
+  }
+
+  function clearPath(path: string) {
+    setPanes((prev) => {
+      const next: [PaneState, PaneState] = [prev[0], prev[1]];
+      if (next[0].path === path) next[0] = emptyPane();
+      if (next[1].path === path) next[1] = emptyPane();
+      return next;
+    });
+  }
+
+  async function openNoteFromChat(path: string) {
+    const id = activePane;
+    if (panesRef.current[id].path === path) {
+      setView("library");
+      setActivePane(id);
+      return;
+    }
+    await requestLeave([id], async () => {
+      setView("library");
+      await loadInto(id, path);
+    });
+  }
+
+  const folderTree = useMemo(
+    () => buildCategoryTree(lib?.categories ?? [], lib?.starred_categories ?? []),
+    [lib]
+  );
+  const starredNotes = useMemo(() => new Set(lib?.starred_notes ?? []), [lib]);
+  const starredCats = useMemo(() => new Set(lib?.starred_categories ?? []), [lib]);
 
   const visibleNotes: NoteSummary[] = useMemo(() => {
     if (!lib) return [];
     if (hits) {
-      return hits.map((h) => ({
+      const mapped = hits.map((h) => ({
         path: h.path,
         slug: h.slug,
         title: h.title,
@@ -102,12 +282,12 @@ export default function App() {
         updated: "",
         snippet: h.snippet,
       }));
+      return sortNotes(mapped, starredNotes);
     }
-    if (category === "all") return lib.notes;
-    return lib.notes.filter((n) => inCategory(n.category, category));
-  }, [lib, category, hits]);
-
-  const folderTree = useMemo(() => buildCategoryTree(lib?.categories ?? []), [lib]);
+    const list =
+      category === "all" ? lib.notes : lib.notes.filter((n) => inCategory(n.category, category));
+    return sortNotes(list, starredNotes);
+  }, [lib, category, hits, starredNotes]);
 
   useEffect(() => {
     if (category === "all") return;
@@ -122,47 +302,39 @@ export default function App() {
     });
   }, [category]);
 
-  async function saveDraft() {
-    if (!draft) return;
-    setSaving(true);
-    try {
-      const saved = await api.saveNote({
-        path: draft.path || null,
-        title: draft.title,
-        category: draft.category,
-        tags: splitList(tagsText),
-        related: splitList(relatedText),
-        body: draft.body,
-      });
-      const state = await refresh();
-      setNote(saved);
-      setDraft(saved);
-      setTagsText(saved.tags.join(", "));
-      setRelatedText(saved.related.join(", "));
-      setSelected(saved.path);
-      setEditing(false);
-      if (state && !state.categories.find((c) => c.name === saved.category)) {
-        await refresh();
-      }
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSaving(false);
-    }
-  }
+  useEffect(() => {
+    if (!autoSave) return;
+    const dirty = ([0, 1] as const).filter((id) => isPaneDirty(panes[id]));
+    if (!dirty.length) return;
+    const t = window.setTimeout(() => {
+      void (async () => {
+        for (const id of dirty) {
+          if (isPaneDirty(panesRef.current[id])) {
+            try {
+              await saveDraftRef.current(id, true);
+            } catch {
+              /* error already stored */
+            }
+          }
+        }
+      })();
+    }, 900);
+    return () => window.clearTimeout(t);
+  }, [autoSave, panes]);
 
-  function insertMarkdown(snippet: string) {
-    if (!draft) return;
-    const el = bodyRef.current;
-    const body = draft.body;
+  function insertMarkdown(id: 0 | 1, snippet: string) {
+    const pane = panes[id];
+    if (!pane.draft) return;
+    const el = id === 0 ? bodyRef0.current : bodyRef1.current;
+    const body = pane.draft.body;
     if (!el) {
-      setDraft({ ...draft, body: `${body.trimEnd()}\n\n${snippet}\n` });
+      patchPane(id, { draft: { ...pane.draft, body: `${body.trimEnd()}\n\n${snippet}\n` } });
       return;
     }
     const start = el.selectionStart ?? body.length;
     const end = el.selectionEnd ?? body.length;
     const next = `${body.slice(0, start)}${snippet}${body.slice(end)}`;
-    setDraft({ ...draft, body: next });
+    patchPane(id, { draft: { ...pane.draft, body: next } });
     requestAnimationFrame(() => {
       const pos = start + snippet.length;
       el.focus();
@@ -170,18 +342,20 @@ export default function App() {
     });
   }
 
-  async function attachFromDisk() {
-    if (!draft) return;
+  async function attachFromDisk(id: 0 | 1) {
+    const pane = panes[id];
+    if (!pane.draft) return;
     try {
-      const attached = await api.pickAttachImage(draft.category, draft.path || null);
-      if (attached) insertMarkdown(`\n${attached.markdown}\n`);
+      const attached = await api.pickAttachImage(pane.draft.category, pane.draft.path || null);
+      if (attached) insertMarkdown(id, `\n${attached.markdown}\n`);
     } catch (e) {
       setError(String(e));
     }
   }
 
-  async function attachFromPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    if (!draft) return;
+  async function attachFromPaste(id: 0 | 1, e: ClipboardEvent<HTMLTextAreaElement>) {
+    const pane = panes[id];
+    if (!pane.draft) return;
     const items = Array.from(e.clipboardData.items);
     const image = items.find((item) => item.type.startsWith("image/"));
     if (!image) return;
@@ -191,29 +365,28 @@ export default function App() {
     try {
       const dataBase64 = await fileToBase64(file);
       const attached = await api.attachImageBytes({
-        category: draft.category,
-        notePath: draft.path || null,
+        category: pane.draft.category,
+        notePath: pane.draft.path || null,
         filename: file.name || "paste.png",
         mime: file.type || "image/png",
         dataBase64,
       });
-      insertMarkdown(`\n${attached.markdown}\n`);
+      insertMarkdown(id, `\n${attached.markdown}\n`);
     } catch (err) {
       setError(String(err));
     }
   }
 
-  async function removeNote() {
-    if (!note) return;
-    const target = note;
+  async function removeNote(id: 0 | 1) {
+    const pane = panes[id];
+    if (!pane.note) return;
+    const target = pane.note;
     setConfirm({
       title: "ย้ายโพสต์ไปถังขยะ",
       message: `ย้าย “${target.title}” ไปถังขยะ กู้คืนได้ภายใน 7 วัน`,
       action: async () => {
         await api.deleteNote(target.path);
-        setNote(null);
-        setDraft(null);
-        setSelected(null);
+        clearPath(target.path);
         await refresh();
       },
     });
@@ -228,10 +401,11 @@ export default function App() {
       message: `ย้ายหมวด “${target}” รวมโฟลเดอร์ย่อย บทความ ${n} เรื่อง และรูปในโฟลเดอร์นี้ไปถังขยะ กู้คืนได้ภายใน 7 วัน`,
       action: async () => {
         await api.deleteCategory(target);
-        if (note && inCategory(note.category, target)) {
-          setNote(null);
-          setDraft(null);
-          setSelected(null);
+        if (panes[0].note && inCategory(panes[0].note.category, target)) {
+          patchPane(0, emptyPane());
+        }
+        if (panes[1].note && inCategory(panes[1].note.category, target)) {
+          patchPane(1, emptyPane());
         }
         const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "all";
         setCategory(parent);
@@ -251,17 +425,131 @@ export default function App() {
     }
   }
 
-  async function submitAsk(e: FormEvent) {
-    e.preventDefault();
-    if (!ask.trim()) return;
-    setAsking(true);
-    try {
-      setAskResult(await api.askCase(ask.trim()));
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setAsking(false);
+  function categoryMoveOptions(from: string) {
+    const blocked = `${from}/`;
+    const opts = [{ value: "", label: "รากคลัง (ชั้นบนสุด)" }];
+    for (const c of lib?.categories ?? []) {
+      if (c.name === from || c.name.startsWith(blocked)) continue;
+      opts.push({ value: c.name, label: c.name });
     }
+    return opts;
+  }
+
+  function askRenameCategory() {
+    if (category === "all") return;
+    setPrompt({
+      title: "เปลี่ยนชื่อหมวด",
+      label: "ชื่อใหม่",
+      value: lastSeg(category),
+      submitLabel: "บันทึกชื่อ",
+      onSubmit: async (name) => {
+        const next = await api.renameCategory(category, name);
+        setCategory(next);
+        await refresh();
+      },
+    });
+  }
+
+  function askMoveCategory() {
+    if (category === "all") return;
+    setPrompt({
+      title: "ย้ายหมวด",
+      label: "ย้ายไปอยู่ภายใต้",
+      value: "",
+      options: categoryMoveOptions(category),
+      submitLabel: "ย้าย",
+      onSubmit: async (parent) => {
+        const next = await api.moveCategory(category, parent);
+        setCategory(next);
+        await refresh();
+      },
+    });
+  }
+
+  function askRenameNote(id: 0 | 1) {
+    const pane = panes[id];
+    if (!pane.note) return;
+    setPrompt({
+      title: "เปลี่ยนชื่อโพสต์",
+      label: "ชื่อใหม่",
+      value: pane.note.title,
+      submitLabel: "บันทึกชื่อ",
+      onSubmit: async (title) => {
+        const saved = await api.renameNote(pane.note!.path, title);
+        await refresh();
+        await loadInto(id, saved.path);
+      },
+    });
+  }
+
+  function askMoveNote(id: 0 | 1) {
+    const pane = panes[id];
+    if (!pane.note || !lib) return;
+    setPrompt({
+      title: "ย้ายโพสต์",
+      label: "ย้ายไปหมวด",
+      value: pane.note.category,
+      options: lib.categories.map((c) => ({ value: c.name, label: c.name })),
+      submitLabel: "ย้าย",
+      onSubmit: async (cat) => {
+        const saved = await api.moveNote(pane.note!.path, cat);
+        setCategory(saved.category);
+        await refresh();
+        await loadInto(id, saved.path);
+      },
+    });
+  }
+
+  async function dropNote(notePath: string, destCategory: string) {
+    try {
+      const saved = await api.moveNote(notePath, destCategory);
+      await refresh();
+      if (panes[0].path === notePath) await loadInto(0, saved.path);
+      if (panes[1].path === notePath) await loadInto(1, saved.path);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function dropCategory(from: string, newParent: string) {
+    try {
+      const next = await api.moveCategory(from, newParent);
+      if (category === from || (typeof category === "string" && category.startsWith(`${from}/`))) {
+        setCategory(next);
+      }
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function startSplit(from: 0 | 1) {
+    const src = panes[from].note ? from : panes[0].note ? 0 : 1;
+    const other: 0 | 1 = src === 0 ? 1 : 0;
+    setSplit(true);
+    setPanes((prev) => {
+      const next: [PaneState, PaneState] = [prev[0], prev[1]];
+      next[other] = { ...prev[src] };
+      return next;
+    });
+    setActivePane(other);
+  }
+
+  function closePane(id: 0 | 1) {
+    void requestLeave([id], () => {
+      setSplit(false);
+      setPanes((prev) => (id === 0 ? [prev[1], emptyPane()] : [prev[0], emptyPane()]));
+      setActivePane(0);
+    });
+  }
+
+  function goView(next: "library" | "chat") {
+    if (next === view) return;
+    if (next === "chat") {
+      void requestLeave([0, 1], () => setView("chat"));
+      return;
+    }
+    setView("library");
   }
 
   if (!lib) {
@@ -273,41 +561,82 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app${view === "chat" ? " chat-mode" : ""}`}>
       <header className="topbar">
         <div className="brand">
           Support<span>KB</span>
         </div>
-        <input
-          className="search"
-          placeholder="ค้นหาปกติ: keyword, โดเมน, error, แท็ก"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setCategory("all");
-          }}
-        />
-        <form className="ask-wrap" onSubmit={submitAsk}>
-          <input
-            className="ask-input"
-            placeholder="ถามเคส / อาการที่ลูกค้าแจ้ง — AI ในเครื่อง"
-            value={ask}
-            onChange={(e) => setAsk(e.target.value)}
-          />
-          <button type="submit" disabled={asking}>
-            {asking ? "กำลังหา…" : "ถามเคส"}
+        <div className="view-tabs">
+          <button
+            type="button"
+            className={view === "library" ? "tab on" : "tab"}
+            onClick={() => goView("library")}
+          >
+            คลัง
           </button>
-        </form>
+          <button
+            type="button"
+            className={view === "chat" ? "tab on" : "tab"}
+            onClick={() => goView("chat")}
+          >
+            แชท AI
+          </button>
+        </div>
+        <label className={`autosave-toggle${autoSave ? " on" : ""}`}>
+          <input
+            type="checkbox"
+            checked={autoSave}
+            onChange={(e) => setAutoSave(e.target.checked)}
+          />
+          Auto Save
+        </label>
+        {view === "library" ? (
+          <input
+            className="search"
+            placeholder="ค้นหาปกติ: keyword, โดเมน, error, แท็ก"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setCategory("all");
+            }}
+          />
+        ) : (
+          <div className="chat-top-hint">คุยกับคู่มือในเครื่อง · ไม่ส่งออกเน็ต</div>
+        )}
       </header>
 
-      <aside className="sidebar">
+      <div className="workspace" ref={workspaceRef}>
+      <aside className="sidebar" style={{ width: sidebarW, flexBasis: sidebarW }}>
         <h2>หมวดหมู่</h2>
+        <p className="drag-hint">ลากหมวด (⋮⋮) ไปวางบนหมวดอื่น หรือลากโพสต์จากกลางมาวางที่หมวด</p>
         <button
-          className={`cat ${category === "all" && !hits ? "active" : ""}`}
+          className={`cat ${category === "all" && !hits ? "active" : ""} ${rootDropOver ? "drop-over" : ""}`}
           onClick={() => {
             setCategory("all");
             setSearch("");
             setHits(null);
+          }}
+          onDragEnter={(e) => {
+            const item = readDrag(e);
+            if (item?.type === "category") {
+              e.preventDefault();
+              setRootDropOver(true);
+            }
+          }}
+          onDragOver={(e) => {
+            const item = readDrag(e);
+            if (item?.type === "category") {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              setRootDropOver(true);
+            }
+          }}
+          onDragLeave={() => setRootDropOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setRootDropOver(false);
+            const data = readDrag(e);
+            if (data?.type === "category") dropCategory(data.path, "");
           }}
         >
           ทั้งหมด <small>{lib.notes.length}</small>
@@ -316,6 +645,7 @@ export default function App() {
           nodes={folderTree}
           selected={hits ? "" : category}
           expanded={expanded}
+          starred={starredCats}
           onSelect={(path) => {
             setCategory(path);
             setSearch("");
@@ -324,18 +654,42 @@ export default function App() {
           onToggle={(path) =>
             setExpanded((prev) => ({ ...prev, [path]: !(prev[path] ?? false) }))
           }
+          onEnsureOpen={(path) => setExpanded((prev) => ({ ...prev, [path]: true }))}
+          onStar={(path) => {
+            api.toggleStarCategory(path).then(() => refresh()).catch((e) => setError(String(e)));
+          }}
+          onDropNote={(notePath, dest) => dropNote(notePath, dest)}
+          onDropCategory={(from, parent) => dropCategory(from, parent)}
         />
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 16 }}>
-          <button className="secondary" onClick={() => setShowNew(true)}>
+          <button className="secondary" onClick={() => {
+            void requestLeave([activePane], () => setShowNew(true));
+          }}>
             เขียนโพสต์ใหม่
           </button>
           <button className="secondary" onClick={() => setShowCat(true)}>
             {category === "all" ? "เพิ่มหมวด" : "เพิ่มหมวดย่อย"}
           </button>
           {category !== "all" && (
-            <button className="danger" onClick={() => removeCategory().catch((e) => setError(String(e)))}>
-              ลบหมวดนี้
-            </button>
+            <>
+              <button className="secondary" onClick={askRenameCategory}>
+                เปลี่ยนชื่อหมวด
+              </button>
+              <button className="secondary" onClick={askMoveCategory}>
+                ย้ายหมวด
+              </button>
+              <button
+                className="secondary"
+                onClick={() => {
+                  api.toggleStarCategory(category).then(() => refresh()).catch((e) => setError(String(e)));
+                }}
+              >
+                {starredCats.has(category) ? "เอาดาวหมวดออก" : "ติดดาวหมวด"}
+              </button>
+              <button className="danger" onClick={() => removeCategory().catch((e) => setError(String(e)))}>
+                ลบหมวดนี้
+              </button>
+            </>
           )}
           <button className="ghost" onClick={() => openTrash().catch((e) => setError(String(e)))}>
             ถังขยะ{lib.trash_count ? ` (${lib.trash_count})` : ""}
@@ -354,174 +708,209 @@ export default function App() {
         <div className="vault">{lib.vault_path}</div>
       </aside>
 
-      <section className="list-col">
-        <h2>{hits ? `ผลค้นหา (${hits.length})` : category === "all" ? "บทความ" : category}</h2>
+      <Sash
+        label="ขยายแถบหมวดหมู่"
+        onDrag={(x) => {
+          const left = workspaceRef.current?.getBoundingClientRect().left ?? 0;
+          setSidebarW(clamp(x - left, 180, 480));
+        }}
+      />
+
+      <ChatPage
+        hidden={view !== "chat"}
+        ollama={lib.ollama}
+        onOpenNote={(path) => openNoteFromChat(path).catch((e) => setError(String(e)))}
+      />
+      <section
+        className={`list-col${view === "chat" ? " is-hidden" : ""}`}
+        style={{ width: listW, flexBasis: listW }}
+      >
+        <h2>
+          {hits ? `ผลค้นหา (${hits.length})` : category === "all" ? "บทความ" : category}
+        </h2>
+        <p className="list-hint">คลิกเปิดที่จอที่เลือก · ปุ่ม ⊞ หรือคลิกกลางเมาส์เปิดอีกจอ</p>
         {visibleNotes.length === 0 && <div className="empty">ยังไม่มีบทความในมุมนี้</div>}
         {visibleNotes.map((n) => (
-          <button
+          <div
             key={n.path}
-            className={`note-card ${selected === n.path ? "active" : ""}`}
-            onClick={() => openNote(n.path).catch((e) => setError(String(e)))}
+            className={`note-card ${panes[activePane].path === n.path ? "active" : panes[0].path === n.path || panes[1].path === n.path ? "open" : ""}`}
+            draggable
+            onDragStart={(e) => beginDrag({ type: "note", path: n.path }, e)}
+            onDragEnd={() => endDrag()}
           >
-            <strong>{n.title}</strong>
-            <div className="meta">
-              {n.category}
-              {n.tags.length ? ` · ${n.tags.join(", ")}` : ""}
+            <span className="drag-grip light" title="ลากไปวางที่หมวดซ้ายเพื่อย้าย" aria-hidden>
+              ⋮⋮
+            </span>
+            <div
+              className="note-card-main"
+              role="button"
+              tabIndex={0}
+              onClick={() => openNote(n.path).catch((e) => setError(String(e)))}
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  openToSide(n.path).catch((err) => setError(String(err)));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  openNote(n.path).catch((err) => setError(String(err)));
+                }
+              }}
+            >
+              <strong>
+                {starredNotes.has(n.path) ? "★ " : ""}
+                {n.title}
+              </strong>
+              <div className="meta">
+                {n.category}
+                {n.tags.length ? ` · ${n.tags.join(", ")}` : ""}
+              </div>
+              {n.snippet ? <div className="meta">{n.snippet}</div> : null}
             </div>
-            {n.snippet ? <div className="meta">{n.snippet}</div> : null}
-          </button>
+            <button
+              type="button"
+              className="split-side-btn"
+              draggable={false}
+              title="เปิดด้านข้าง (จอสอง)"
+              onClick={(e) => {
+                e.stopPropagation();
+                openToSide(n.path).catch((err) => setError(String(err)));
+              }}
+            >
+              ⊞
+            </button>
+            <button
+              type="button"
+              className={`star-btn light ${starredNotes.has(n.path) ? "on" : ""}`}
+              draggable={false}
+              title={starredNotes.has(n.path) ? "เอาดาวออก" : "ติดดาวให้อยู่บนสุด"}
+              onClick={(e) => {
+                e.stopPropagation();
+                api.toggleStarNote(n.path).then(() => refresh()).catch((err) => setError(String(err)));
+              }}
+            >
+              {starredNotes.has(n.path) ? "★" : "☆"}
+            </button>
+          </div>
         ))}
       </section>
 
-      <main className="reader">
-        {error && <p style={{ color: "var(--danger)" }}>{error}</p>}
-        {askResult && (
-          <div className="ask-panel">
-            <h2>คำตอบจากคลัง</h2>
-            <pre>{askResult.answer}</pre>
-            {askResult.related.map((r) => (
-              <button key={r.path} className="related-link" onClick={() => openNote(r.path)}>
-                เปิด: {r.title} ({r.category})
-              </button>
-            ))}
-            <div className="meta">
-              {askResult.used_embeddings ? "ใช้ embedding ในเครื่อง" : "ใช้การค้นหาข้อความ"}
-              {askResult.ollama_ok ? "" : " · Ollama ยังไม่พร้อม"}
-            </div>
-          </div>
-        )}
+      {view !== "chat" && (
+        <Sash
+          label="ขยายแถบรายการบทความ"
+          onDrag={(x) => {
+            const box = workspaceRef.current?.getBoundingClientRect();
+            if (!box) return;
+            setListW(clamp(x - box.left - sidebarW - 5, 180, 520));
+          }}
+        />
+      )}
 
-        {!note && !askResult && (
-          <div className="empty">
-            เลือกบทความทางซ้าย หรือพิมพ์เคสด้านบนเพื่อให้ AI ชี้หน้าที่เกี่ยวข้อง
-          </div>
-        )}
-
-        {note && draft && !editing && (
+      <div
+        ref={editorsRef}
+        className={`editors${view === "chat" ? " is-hidden" : ""}`}
+      >
+        <div
+          className="editor-pane"
+          style={{ flex: split ? `${splitRatio} 1 0` : "1 1 0" }}
+        >
+        <ReaderPane
+          pane={panes[0]}
+          paneId={0}
+          focused={activePane === 0}
+          split={split}
+          lib={lib}
+          starred={starredNotes}
+          saving={savingPane === 0}
+          error={activePane === 0 ? error : null}
+          bodyRef={bodyRef0}
+          onFocus={() => setActivePane(0)}
+          onDraft={(note) => patchPane(0, { draft: note })}
+          onTags={(value) => patchPane(0, { tagsText: value })}
+          onRelated={(value) => patchPane(0, { relatedText: value })}
+          onEdit={() => patchPane(0, { editing: true })}
+          onCancelEdit={() => patchPane(0, { editing: false, draft: panes[0].note, tagsText: panes[0].note?.tags.join(", ") ?? "", relatedText: panes[0].note?.related.join(", ") ?? "" })}
+          onSave={() => saveDraft(0).catch((e) => setError(String(e)))}
+          onAttach={() => attachFromDisk(0).catch((e) => setError(String(e)))}
+          onPaste={(e) => attachFromPaste(0, e)}
+          onRename={() => askRenameNote(0)}
+          onMove={() => askMoveNote(0)}
+          onStar={() => {
+            if (panes[0].path) {
+              api.toggleStarNote(panes[0].path).then(() => refresh()).catch((e) => setError(String(e)));
+            }
+          }}
+          onDelete={() => removeNote(0).catch((e) => setError(String(e)))}
+          onOpenPath={(path) => openNote(path).catch((e) => setError(String(e)))}
+          onSplit={() => startSplit(0)}
+          onClose={() => closePane(0)}
+          onBackChat={() => goView("chat")}
+          autoSave={autoSave}
+        />
+        </div>
+        {split && (
           <>
-            <div className="toolbar">
-              <button
-                className="secondary"
-                onClick={() => {
-                  setTagsText(draft.tags.join(", "));
-                  setRelatedText(draft.related.join(", "));
-                  setEditing(true);
-                }}
-              >
-                แก้ไข
-              </button>
-              <button className="danger" onClick={() => removeNote().catch((e) => setError(String(e)))}>
-                ลบ
-              </button>
-            </div>
-            <h1 style={{ marginTop: 0 }}>{note.title}</h1>
-            <div className="meta">
-              {note.category} · อัปเดต {note.updated || "—"}
-            </div>
-            <div className="tags">
-              {note.tags.map((t) => (
-                <span className="tag" key={t}>
-                  {t}
-                </span>
-              ))}
-            </div>
-            <article className="markdown">
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                components={{ img: markdownImage(note.path) }}
-              >
-                {note.body}
-              </ReactMarkdown>
-            </article>
-            {note.related.length > 0 && (
-              <div className="ask-panel">
-                <h2>หน้าที่เกี่ยวข้อง</h2>
-                {note.related.map((slug) => {
-                  const target = lib.notes.find((n) => n.slug === slug);
-                  return (
-                    <button
-                      key={slug}
-                      className="related-link"
-                      onClick={() => target && openNote(target.path)}
-                      disabled={!target}
-                    >
-                      {target ? `เปิด: ${target.title}` : slug}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-
-        {draft && editing && (
-          <>
-            <div className="toolbar">
-              <button onClick={() => saveDraft()} disabled={saving}>
-                {saving ? "กำลังบันทึก…" : "บันทึก"}
-              </button>
-              <button className="secondary" onClick={() => setEditing(false)}>
-                ยกเลิก
-              </button>
-              <button className="secondary" onClick={() => attachFromDisk().catch((e) => setError(String(e)))}>
-                แนบรูป
-              </button>
-            </div>
-            <div className="editor-grid">
-              <div>
-                <label className="field">
-                  หัวข้อ
-                  <input
-                    value={draft.title}
-                    onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-                  />
-                </label>
-                <label className="field">
-                  หมวด (ซ้อนได้ เช่น Case/Invoice)
-                  <input
-                    list="cats"
-                    value={draft.category}
-                    onChange={(e) => setDraft({ ...draft, category: e.target.value })}
-                  />
-                </label>
-                <datalist id="cats">
-                  {lib.categories.map((c) => (
-                    <option key={c.name} value={c.name} />
-                  ))}
-                </datalist>
-                <label className="field">
-                  แท็ก (คั่นด้วยจุลภาค)
-                  <input value={tagsText} onChange={(e) => setTagsText(e.target.value)} />
-                </label>
-                <label className="field">
-                  slug หน้าที่เกี่ยวข้อง
-                  <input value={relatedText} onChange={(e) => setRelatedText(e.target.value)} />
-                </label>
-                <label className="field">
-                  เนื้อหา Markdown (วาง screenshot จากคลิปบอร์ดได้)
-                  <textarea
-                    ref={bodyRef}
-                    value={draft.body}
-                    onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-                    onPaste={(e) => attachFromPaste(e)}
-                  />
-                </label>
-              </div>
-              <div>
-                <h2>พรีวิว</h2>
-                <article className="markdown">
-                  <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
-                    components={{ img: markdownImage(draft.path || `${draft.category}/.preview.md`) }}
-                  >
-                    {draft.body}
-                  </ReactMarkdown>
-                </article>
-              </div>
+            <Sash
+              label="ปรับขนาดจอซ้าย-ขวา"
+              onDrag={(x) => {
+                const box = editorsRef.current?.getBoundingClientRect();
+                if (!box || box.width < 1) return;
+                setSplitRatio(clamp((x - box.left) / box.width, 0.22, 0.78));
+              }}
+            />
+            <div className="editor-pane" style={{ flex: `${1 - splitRatio} 1 0` }}>
+            <ReaderPane
+              pane={panes[1]}
+              paneId={1}
+              focused={activePane === 1}
+              split={split}
+              lib={lib}
+              starred={starredNotes}
+              saving={savingPane === 1}
+              error={activePane === 1 ? error : null}
+              bodyRef={bodyRef1}
+              onFocus={() => setActivePane(1)}
+              onDraft={(note) => patchPane(1, { draft: note })}
+              onTags={(value) => patchPane(1, { tagsText: value })}
+              onRelated={(value) => patchPane(1, { relatedText: value })}
+              onEdit={() => patchPane(1, { editing: true })}
+              onCancelEdit={() =>
+                patchPane(1, {
+                  editing: false,
+                  draft: panes[1].note,
+                  tagsText: panes[1].note?.tags.join(", ") ?? "",
+                  relatedText: panes[1].note?.related.join(", ") ?? "",
+                })
+              }
+              onSave={() => saveDraft(1).catch((e) => setError(String(e)))}
+              onAttach={() => attachFromDisk(1).catch((e) => setError(String(e)))}
+              onPaste={(e) => attachFromPaste(1, e)}
+              onRename={() => askRenameNote(1)}
+              onMove={() => askMoveNote(1)}
+              onStar={() => {
+                if (panes[1].path) {
+                  api.toggleStarNote(panes[1].path).then(() => refresh()).catch((e) => setError(String(e)));
+                }
+              }}
+              onDelete={() => removeNote(1).catch((e) => setError(String(e)))}
+              onOpenPath={(path) => {
+                void requestLeave([1], () => {
+                  setActivePane(1);
+                  return loadInto(1, path);
+                });
+              }}
+              onSplit={() => startSplit(1)}
+              onClose={() => closePane(1)}
+              onBackChat={() => goView("chat")}
+              autoSave={autoSave}
+            />
             </div>
           </>
         )}
-      </main>
+      </div>
+      </div>
 
       {showNew && (
         <NewPostDialog
@@ -538,8 +927,11 @@ export default function App() {
               body,
             });
             await refresh();
-            await openNote(saved.path);
-            setEditing(true);
+            setPanes((prev) => {
+              const next: [PaneState, PaneState] = [prev[0], prev[1]];
+              next[activePane] = { ...paneFromNote(saved), editing: true };
+              return next;
+            });
             setShowNew(false);
           }}
         />
@@ -561,32 +953,23 @@ export default function App() {
           }}
         />
       )}
-      {confirm && (
-        <div className="modal-bg" onClick={() => setConfirm(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>{confirm.title}</h2>
-            <p className="meta" style={{ lineHeight: 1.6 }}>{confirm.message}</p>
-            <div className="toolbar">
-              <button
-                className="danger"
-                onClick={async () => {
-                  const job = confirm.action;
-                  setConfirm(null);
-                  try {
-                    await job();
-                  } catch (e) {
-                    setError(String(e));
-                  }
-                }}
-              >
-                {confirm.confirmLabel || "ยืนยัน ย้ายไปถังขยะ"}
-              </button>
-              <button className="secondary" onClick={() => setConfirm(null)}>
-                ยกเลิก
-              </button>
-            </div>
-          </div>
-        </div>
+      {prompt && (
+        <PromptDialog
+          title={prompt.title}
+          label={prompt.label}
+          value={prompt.value}
+          options={prompt.options}
+          submitLabel={prompt.submitLabel}
+          onClose={() => setPrompt(null)}
+          onSubmit={async (value) => {
+            try {
+              await prompt.onSubmit(value);
+              setPrompt(null);
+            } catch (e) {
+              setError(String(e));
+            }
+          }}
+        />
       )}
       {showTrash && (
         <div className="modal-bg" onClick={() => setShowTrash(false)}>
@@ -663,6 +1046,147 @@ export default function App() {
           </div>
         </div>
       )}
+      {unsaved && (
+        <div className="modal-bg stacked" onClick={() => setUnsaved(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>บันทึกก่อนเปลี่ยนหน้า?</h2>
+            <p className="meta" style={{ lineHeight: 1.6 }}>
+              มีการแก้ไขที่ยังไม่ได้บันทึก
+              {unsaved.titles.length === 1
+                ? ` ใน “${unsaved.titles[0]}”`
+                : `: ${unsaved.titles.map((t) => `“${t}”`).join(" และ ")}`}
+              {autoSave ? "" : " ต้องการบันทึกก่อนไปหน้าอื่นหรือไม่?"}
+            </p>
+            <div className="toolbar">
+              <button
+                type="button"
+                onClick={async () => {
+                  const job = unsaved;
+                  setUnsaved(null);
+                  try {
+                    for (const id of job.saveIds) {
+                      await saveDraft(id, false);
+                    }
+                    await job.proceed();
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+              >
+                บันทึก
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={async () => {
+                  const job = unsaved;
+                  setUnsaved(null);
+                  try {
+                    await job.proceed();
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+              >
+                ไม่บันทึก
+              </button>
+              <button type="button" className="secondary" onClick={() => setUnsaved(null)}>
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirm && (
+        <div className="modal-bg stacked" onClick={() => setConfirm(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h2>{confirm.title}</h2>
+            <p className="meta" style={{ lineHeight: 1.6 }}>{confirm.message}</p>
+            <div className="toolbar">
+              <button
+                className="danger"
+                onClick={async () => {
+                  const job = confirm.action;
+                  setConfirm(null);
+                  try {
+                    await job();
+                  } catch (e) {
+                    setError(String(e));
+                  }
+                }}
+              >
+                {confirm.confirmLabel || "ยืนยัน ย้ายไปถังขยะ"}
+              </button>
+              <button className="secondary" onClick={() => setConfirm(null)}>
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PromptDialog({
+  title,
+  label,
+  value,
+  options,
+  submitLabel,
+  onClose,
+  onSubmit,
+}: {
+  title: string;
+  label: string;
+  value: string;
+  options?: { value: string; label: string }[];
+  submitLabel?: string;
+  onClose: () => void;
+  onSubmit: (value: string) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <form
+        className="modal"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!options && !draft.trim()) return;
+          setBusy(true);
+          try {
+            await onSubmit(options ? draft : draft.trim());
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <h2>{title}</h2>
+        <label className="field">
+          {label}
+          {options ? (
+            <select value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus>
+              {options.map((opt) => (
+                <option key={opt.value || "__root"} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
+          )}
+        </label>
+        <div className="toolbar">
+          <button type="submit" disabled={busy}>
+            {submitLabel || "ตกลง"}
+          </button>
+          <button type="button" className="secondary" onClick={onClose}>
+            ยกเลิก
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

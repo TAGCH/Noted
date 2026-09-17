@@ -7,3 +7,10 @@ src-tauri/gen
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite-shm
+
+# โพสต์และหมวดตัวอย่าง (ไม่ขึ้น GitHub)
+kb-examples/
+
+# คลังความรู้จริงถ้าถูกคัดลอกมาในโปรเจกต์
+SupportKB/
+_stars.json

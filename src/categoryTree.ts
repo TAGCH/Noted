@@ -7,7 +7,10 @@ export type CatNode = {
   children: CatNode[];
 };
 
-export function buildCategoryTree(categories: Category[]): CatNode[] {
+export function buildCategoryTree(
+  categories: Category[],
+  starred: string[] = []
+): CatNode[] {
   const root: CatNode[] = [];
   for (const cat of categories) {
     const parts = cat.name.split("/").filter(Boolean);
@@ -27,7 +30,18 @@ export function buildCategoryTree(categories: Category[]): CatNode[] {
     });
   }
   rollup(root);
+  sortStarred(root, new Set(starred));
   return root;
+}
+
+function sortStarred(nodes: CatNode[], starred: Set<string>) {
+  nodes.sort((a, b) => {
+    const as = starred.has(a.path) ? 0 : 1;
+    const bs = starred.has(b.path) ? 0 : 1;
+    if (as !== bs) return as - bs;
+    return a.name.localeCompare(b.name, "th");
+  });
+  for (const node of nodes) sortStarred(node.children, starred);
 }
 
 function rollup(nodes: CatNode[]): number {

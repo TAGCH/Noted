@@ -45,6 +45,8 @@ pub struct LibraryState {
     pub notes: Vec<NoteSummary>,
     pub ollama: OllamaStatus,
     pub trash_count: usize,
+    pub starred_notes: Vec<String>,
+    pub starred_categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +75,12 @@ pub struct AskResult {
     pub ollama_ok: bool,
     pub used_embeddings: bool,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatTurn {
+    pub role: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -172,46 +172,104 @@ pub fn search_notes(conn: &Connection, query: &str) -> Result<Vec<SearchHit>, St
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    let fts_q = fts_query(q);
+    let terms = query_terms(q);
+    let search_terms = drop_weak_terms(&terms);
+    let fts_q = fts_query_from_terms(&search_terms);
     if !fts_q.is_empty() {
-    if let Ok(mut stmt) = conn.prepare(
-        r#"SELECT notes.path, notes.slug, notes.title, notes.category, notes.tags,
-                  snippet(notes_fts, 4, '', '', '…', 18)
-           FROM notes_fts
-           JOIN notes ON notes.path = notes_fts.path
-           WHERE notes_fts MATCH ?1
-           LIMIT 40"#,
-    ) {
-        if let Ok(mut rows) = stmt.query(params![fts_q]) {
-            while let Ok(Some(row)) = rows.next() {
-                if let Ok(hit) = hit_from_row(row) {
-                    if seen.insert(hit.path.clone()) {
-                        hits.push(hit);
+        if let Ok(mut stmt) = conn.prepare(
+            r#"SELECT notes.path, notes.slug, notes.title, notes.category, notes.tags,
+                      snippet(notes_fts, 4, '', '', '…', 18)
+               FROM notes_fts
+               JOIN notes ON notes.path = notes_fts.path
+               WHERE notes_fts MATCH ?1
+               LIMIT 40"#,
+        ) {
+            if let Ok(mut rows) = stmt.query(params![fts_q]) {
+                while let Ok(Some(row)) = rows.next() {
+                    if let Ok(hit) = hit_from_row(row) {
+                        if seen.insert(hit.path.clone()) {
+                            hits.push(hit);
+                        }
                     }
                 }
             }
         }
     }
-    }
 
-    let like = format!("%{q}%");
-    let mut stmt = conn
-        .prepare(
-            r#"SELECT path, slug, title, category, tags,
-                      substr(body, 1, 180)
-               FROM notes
-               WHERE title LIKE ?1 OR body LIKE ?1 OR tags LIKE ?1 OR category LIKE ?1
-               LIMIT 40"#,
-        )
-        .map_err(|e| e.to_string())?;
-    let mut rows = stmt.query(params![like]).map_err(|e| e.to_string())?;
-    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let hit = hit_from_row(row)?;
-        if seen.insert(hit.path.clone()) {
-            hits.push(hit);
+    let mut like_terms = search_terms.clone();
+    if !like_terms.iter().any(|t| t.eq_ignore_ascii_case(q)) && q.chars().count() >= 2 && !is_weak_term(q)
+    {
+        like_terms.insert(0, q.to_string());
+    }
+    like_terms.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+    for term in like_terms {
+        if term.chars().count() < 2 || is_weak_term(&term) {
+            continue;
+        }
+        let like = format!("%{term}%");
+        let mut stmt = conn
+            .prepare(
+                r#"SELECT path, slug, title, category, tags,
+                          substr(body, 1, 180)
+                   FROM notes
+                   WHERE title LIKE ?1 OR body LIKE ?1 OR tags LIKE ?1 OR category LIKE ?1
+                   LIMIT 40"#,
+            )
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt.query(params![like]).map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let hit = hit_from_row(row)?;
+            if seen.insert(hit.path.clone()) {
+                hits.push(hit);
+            }
         }
     }
+    hits.truncate(40);
     Ok(hits)
+}
+
+pub fn rank_notes_by_terms(conn: &Connection, terms: &[String]) -> Result<Vec<(f32, String)>, String> {
+    let strong = drop_weak_terms(terms);
+    let use_terms: &[String] = if strong.is_empty() { terms } else { &strong };
+    if use_terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare("SELECT path, title, category, tags, body FROM notes")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    let mut scored = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let path: String = row.get(0).map_err(|e| e.to_string())?;
+        let title: String = row.get(1).map_err(|e| e.to_string())?;
+        let category: String = row.get(2).map_err(|e| e.to_string())?;
+        let tags: String = row.get(3).map_err(|e| e.to_string())?;
+        let body: String = row.get(4).map_err(|e| e.to_string())?;
+        let hay = format!("{title}\n{category}\n{tags}\n{body}");
+        let title_l = title.to_lowercase();
+        let cat_l = category.to_lowercase();
+        let tags_l = tags.to_lowercase();
+        let hay_l = hay.to_lowercase();
+        let mut score = 0.0f32;
+        for term in use_terms {
+            if term.chars().count() < 2 {
+                continue;
+            }
+            let t = term.to_lowercase();
+            if title_l.contains(&t) {
+                score += 5.0;
+            } else if cat_l.contains(&t) || tags_l.contains(&t) {
+                score += 4.0;
+            } else if hay_l.contains(&t) {
+                score += 0.6;
+            }
+        }
+        if score > 0.0 {
+            scored.push((score, path));
+        }
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(scored)
 }
 
 fn hit_from_row(row: &rusqlite::Row<'_>) -> Result<SearchHit, String> {
@@ -226,8 +284,10 @@ fn hit_from_row(row: &rusqlite::Row<'_>) -> Result<SearchHit, String> {
     })
 }
 
-fn fts_query(raw: &str) -> String {
-    raw.split_whitespace()
+fn fts_query_from_terms(terms: &[String]) -> String {
+    terms
+        .iter()
+        .filter(|t| t.chars().count() >= 2)
         .map(|t| {
             let cleaned: String = t
                 .chars()
@@ -242,6 +302,160 @@ fn fts_query(raw: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+fn is_thai(c: char) -> bool {
+    ('\u{0E00}'..='\u{0E7F}').contains(&c)
+}
+
+pub fn is_weak_term(term: &str) -> bool {
+    matches!(
+        term,
+        "แจ้ง"
+            | "ลูกค้า"
+            | "ครับ"
+            | "ค่ะ"
+            | "ไหม"
+            | "เลย"
+            | "หน่อย"
+            | "เข้าไม่ได้"
+            | "เข้าสู่ระบบ"
+            | "ไม่ได้"
+            | "ได้"
+            | "เว็บ"
+    )
+}
+
+fn drop_weak_terms(terms: &[String]) -> Vec<String> {
+    let strong: Vec<String> = terms
+        .iter()
+        .filter(|t| t.chars().count() >= 2 && !is_weak_term(t))
+        .cloned()
+        .collect();
+    if strong.is_empty() {
+        terms.to_vec()
+    } else {
+        strong
+    }
+}
+
+const TH_WORDS: &[&str] = &[
+    "ชำระเงิน",
+    "ใบแจ้งหนี้",
+    "ใบเสร็จ",
+    "เข้าสู่ระบบ",
+    "เข้าไม่ได้",
+    "เนมเซิร์ฟเวอร์",
+    "โฮสติ้ง",
+    "เวิร์ดเพรส",
+    "เว็บไซต์",
+    "รหัสผ่าน",
+    "ต่ออายุ",
+    "หมดอายุ",
+    "สำรองข้อมูล",
+    "กู้คืน",
+    "โดเมน",
+    "ลูกค้า",
+    "ชำระ",
+    "จ่ายเงิน",
+    "แจ้ง",
+    "โอนเงิน",
+    "โอน",
+    "สลิป",
+    "อินวอยซ์",
+    "บิล",
+    "อีเมล",
+    "เมล",
+    "ดีเอ็นเอส",
+    "ปลั๊กอิน",
+    "สแปม",
+    "เด้ง",
+    "โควต้า",
+    "แบนด์วิดท์",
+    "ใบรับรอง",
+    "ติดตั้ง",
+    "อัปเดต",
+    "อัปเกรด",
+    "ลืม",
+    "ย้าย",
+    "ลบ",
+    "เว็บ",
+];
+
+pub fn query_terms(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |s: String| {
+        let t = s.trim().to_string();
+        if t.chars().count() < 2 {
+            return;
+        }
+        if seen.insert(t.to_lowercase()) {
+            out.push(t);
+        }
+    };
+
+    let q = raw.trim();
+    push(q.to_string());
+
+    let mut buf = String::new();
+    for c in q.chars() {
+        if c.is_whitespace()
+            || matches!(
+                c,
+                ',' | '.' | '/' | '\\' | ':' | ';' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\''
+            )
+        {
+            if !buf.is_empty() {
+                let token = std::mem::take(&mut buf);
+                if token.chars().any(is_thai) {
+                    for w in longest_match_thai(&token) {
+                        push(w);
+                    }
+                }
+                push(token);
+            }
+        } else {
+            buf.push(c);
+        }
+    }
+    if !buf.is_empty() {
+        let token = std::mem::take(&mut buf);
+        if token.chars().any(is_thai) {
+            for w in longest_match_thai(&token) {
+                push(w);
+            }
+        }
+        push(token);
+    }
+
+    let mut dict: Vec<&str> = TH_WORDS.to_vec();
+    dict.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+    for w in dict {
+        if q.contains(w) {
+            push(w.to_string());
+        }
+    }
+
+    out
+}
+
+fn longest_match_thai(run: &str) -> Vec<String> {
+    let mut dict: Vec<&str> = TH_WORDS.to_vec();
+    dict.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+    let chars: Vec<char> = run.chars().collect();
+    let mut i = 0;
+    let mut found = Vec::new();
+    while i < chars.len() {
+        let remain: String = chars[i..].iter().collect();
+        if let Some(w) = dict.iter().copied().find(|w| remain.starts_with(w)) {
+            found.push(w.to_string());
+            i += w.chars().count();
+        } else {
+            i += 1;
+        }
+    }
+    found
 }
 
 pub fn note_mtime(conn: &Connection, path: &str) -> Result<Option<i64>, String> {
@@ -308,4 +522,17 @@ pub fn all_embeddings(conn: &Connection) -> Result<Vec<StoredEmbedding>, String>
 
 pub fn get_mtime_for_path(conn: &Connection, path: &str) -> Result<i64, String> {
     Ok(note_mtime(conn, path)?.unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::query_terms;
+
+    #[test]
+    fn splits_thai_support_phrase() {
+        let terms = query_terms("ลูกค้าแจ้งชำระ");
+        assert!(terms.iter().any(|t| t == "ลูกค้า"));
+        assert!(terms.iter().any(|t| t == "ชำระ"));
+        assert!(terms.iter().any(|t| t == "แจ้ง"));
+    }
 }
