@@ -58,10 +58,10 @@ pub async fn status(preferred_chat: Option<&str>, preferred_embed: Option<&str>)
         .into_iter()
         .map(|m| m.name)
         .collect();
-    let chat = pick_model(&models, preferred_chat, &["qwen2.5", "llama3.2", "llama3.1", "llama3", "mistral", "phi"]);
+    let chat = pick_chat_model(&models, preferred_chat);
     let embed = pick_model(&models, preferred_embed, &["nomic-embed-text", "bge-m3", "mxbai-embed"]);
     let message = if chat.is_none() {
-        "เจอ Ollama แล้ว แต่ยังไม่มีโมเดลคุย — ลอง `ollama pull qwen2.5:7b`".into()
+        "เจอ Ollama แล้ว แต่ยังไม่มีโมเดลคุย (ปิด Qwen ไว้) — ลอง `ollama pull llama3.2:3b`".into()
     } else if embed.is_none() {
         "มีโมเดลคุยแล้ว ค้นแบบ AI จะแม่นขึ้นถ้า `ollama pull nomic-embed-text`".into()
     } else {
@@ -76,6 +76,19 @@ pub async fn status(preferred_chat: Option<&str>, preferred_embed: Option<&str>)
     }
 }
 
+fn is_qwen(name: &str) -> bool {
+    name.to_lowercase().contains("qwen")
+}
+
+fn pick_chat_model(models: &[String], preferred: Option<&str>) -> Option<String> {
+    pick_model(
+        models,
+        preferred.filter(|name| !is_qwen(name)),
+        &["llama3.2", "llama3.1", "llama3", "mistral", "phi", "gemma"],
+    )
+    .filter(|name| !is_qwen(name))
+}
+
 fn pick_model(models: &[String], preferred: Option<&str>, hints: &[&str]) -> Option<String> {
     if let Some(pref) = preferred {
         if models.iter().any(|m| m == pref || m.starts_with(&format!("{pref}:"))) {
@@ -88,7 +101,10 @@ fn pick_model(models: &[String], preferred: Option<&str>, hints: &[&str]) -> Opt
         }
     }
     for hint in hints {
-        if let Some(found) = models.iter().find(|m| m.starts_with(hint) || m.contains(hint)) {
+        if let Some(found) = models
+            .iter()
+            .find(|m| !is_qwen(m) && (m.starts_with(hint) || m.contains(hint)))
+        {
             return Some(found.clone());
         }
     }
