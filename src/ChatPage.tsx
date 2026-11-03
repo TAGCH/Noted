@@ -33,10 +33,12 @@ export function ChatPage({
   ollama,
   onOpenNote,
   hidden,
+  allowOcr = true,
 }: {
   ollama: OllamaStatus;
   onOpenNote: (path: string) => void;
   hidden?: boolean;
+  allowOcr?: boolean;
 }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Bubble[]>([]);
@@ -296,9 +298,11 @@ export function ChatPage({
             <button type="button" className="secondary" onClick={() => fileRef.current?.click()} disabled={busy}>
               แนบไฟล์
             </button>
-            <button type="button" className="secondary" onClick={() => setOcrOpen(true)} disabled={busy}>
-              อ่านจากรูป
-            </button>
+            {allowOcr && (
+              <button type="button" className="secondary" onClick={() => setOcrOpen(true)} disabled={busy}>
+                อ่านจากรูป
+              </button>
+            )}
             <button type="submit" disabled={busy || (!input.trim() && pending.length === 0)}>
               {busy ? "กำลังตอบ…" : "ส่ง"}
             </button>

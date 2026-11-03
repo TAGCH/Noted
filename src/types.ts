@@ -87,3 +87,23 @@ export type TrashItem = {
   expires_at: string;
   note_count: number;
 };
+
+export type AuthUser = {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "admin" | "agent" | string;
+  enabled_extensions: string[];
+  disabled: boolean;
+  created_at: string;
+};
+
+export type AuthStatus = {
+  needs_setup: boolean;
+  user: AuthUser | null;
+};
+
+export type LoginResult = {
+  token: string;
+  user: AuthUser;
+};

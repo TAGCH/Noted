@@ -1,12 +1,16 @@
 import { ClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { useAuth } from "./authContext";
 import type { LibraryState, NoteSummary, SearchHit, TrashItem } from "./types";
 import { buildCategoryTree, inCategory } from "./categoryTree";
 import { FolderTree } from "./FolderTree";
 import { ChatPage } from "./ChatPage";
 import { beginDrag, endDrag, readDrag } from "./dnd";
 import { ReaderPane, emptyPane, isPaneDirty, paneFromNote, type PaneState } from "./ReaderPane";
+import { SettingsPage } from "./SettingsPage";
 import { Sash, clamp, useStoredBool, useStoredNumber } from "./splitter";
+
+type AppView = "library" | "chat" | "settings";
 
 function splitList(raw: string): string[] {
   return raw
@@ -42,6 +46,13 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export default function App() {
+  const { user, isAdmin, hasExt, logout } = useAuth();
+  const allowChat = hasExt("chat-ai");
+  const allowOcr = hasExt("ocr");
+  const allowSplit = hasExt("split-view");
+  const allowSeed = hasExt("seed-examples") && isAdmin;
+  const allowAutosave = hasExt("autosave");
+  const darkTheme = hasExt("theme-dark");
   const [lib, setLib] = useState<LibraryState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<string | "all">("all");
@@ -50,7 +61,8 @@ export default function App() {
   const [panes, setPanes] = useState<[PaneState, PaneState]>(() => [emptyPane(), emptyPane()]);
   const [search, setSearch] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
-  const [view, setView] = useState<"library" | "chat">("library");
+  const [view, setView] = useState<AppView>("library");
+  const [menuOpen, setMenuOpen] = useState(false);
   const [savingPane, setSavingPane] = useState<0 | 1 | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [showCat, setShowCat] = useState(false);
@@ -80,6 +92,7 @@ export default function App() {
     onSubmit: (value: string) => Promise<void>;
   } | null>(null);
   const [autoSave, setAutoSave] = useStoredBool("skb-autosave", false);
+  const effectiveAutoSave = allowAutosave && autoSave;
   const [unsaved, setUnsaved] = useState<{
     titles: string[];
     proceed: () => void | Promise<void>;
@@ -87,8 +100,8 @@ export default function App() {
   } | null>(null);
   const panesRef = useRef(panes);
   panesRef.current = panes;
-  const autoSaveRef = useRef(autoSave);
-  autoSaveRef.current = autoSave;
+  const autoSaveRef = useRef(effectiveAutoSave);
+  autoSaveRef.current = effectiveAutoSave;
   const saveDraftRef = useRef<(id: 0 | 1, stayEditing: boolean) => Promise<void>>(async () => {});
 
   async function refresh(next?: LibraryState) {
@@ -101,6 +114,22 @@ export default function App() {
   useEffect(() => {
     refresh().catch((e) => setError(String(e)));
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkTheme ? "dark" : "light";
+  }, [darkTheme]);
+
+  useEffect(() => {
+    if (view === "chat" && !allowChat) setView("library");
+  }, [view, allowChat]);
+
+  useEffect(() => {
+    if (!allowSplit && split) {
+      setSplit(false);
+      setPanes((prev) => [prev[0], emptyPane()]);
+      setActivePane(0);
+    }
+  }, [allowSplit, split]);
 
   useEffect(() => {
     const q = search.trim();
@@ -221,6 +250,10 @@ export default function App() {
   }
 
   async function openToSide(path: string) {
+    if (!allowSplit) {
+      await openNote(path);
+      return;
+    }
     const other: 0 | 1 = activePane === 0 ? 1 : 0;
     if (panesRef.current[other].path === path) {
       setSplit(true);
@@ -303,7 +336,7 @@ export default function App() {
   }, [category]);
 
   useEffect(() => {
-    if (!autoSave) return;
+    if (!effectiveAutoSave) return;
     const dirty = ([0, 1] as const).filter((id) => isPaneDirty(panes[id]));
     if (!dirty.length) return;
     const t = window.setTimeout(() => {
@@ -320,7 +353,7 @@ export default function App() {
       })();
     }, 900);
     return () => window.clearTimeout(t);
-  }, [autoSave, panes]);
+  }, [effectiveAutoSave, panes]);
 
   function insertMarkdown(id: 0 | 1, snippet: string) {
     const pane = panes[id];
@@ -543,10 +576,11 @@ export default function App() {
     });
   }
 
-  function goView(next: "library" | "chat") {
+  function goView(next: AppView) {
     if (next === view) return;
-    if (next === "chat") {
-      void requestLeave([0, 1], () => setView("chat"));
+    if (next === "chat" && !allowChat) return;
+    if (next === "chat" || next === "settings") {
+      void requestLeave([0, 1], () => setView(next));
       return;
     }
     setView("library");
@@ -561,7 +595,7 @@ export default function App() {
   }
 
   return (
-    <div className={`app${view === "chat" ? " chat-mode" : ""}`}>
+    <div className={`app${view === "chat" ? " chat-mode" : ""}${view === "settings" ? " settings-mode" : ""}`}>
       <header className="topbar">
         <div className="brand">
           Support<span>KB</span>
@@ -574,39 +608,92 @@ export default function App() {
           >
             คลัง
           </button>
+          {allowChat && (
+            <button
+              type="button"
+              className={view === "chat" ? "tab on" : "tab"}
+              onClick={() => goView("chat")}
+            >
+              แชท AI
+            </button>
+          )}
           <button
             type="button"
-            className={view === "chat" ? "tab on" : "tab"}
-            onClick={() => goView("chat")}
+            className={view === "settings" ? "tab on" : "tab"}
+            onClick={() => goView("settings")}
           >
-            แชท AI
+            ตั้งค่า
           </button>
         </div>
-        <label className={`autosave-toggle${autoSave ? " on" : ""}`}>
-          <input
-            type="checkbox"
-            checked={autoSave}
-            onChange={(e) => setAutoSave(e.target.checked)}
-          />
-          Auto Save
-        </label>
+        {allowAutosave && (
+          <label className={`autosave-toggle${autoSave ? " on" : ""}`}>
+            <input
+              type="checkbox"
+              checked={autoSave}
+              onChange={(e) => setAutoSave(e.target.checked)}
+            />
+            Auto Save
+          </label>
+        )}
         {view === "library" ? (
           <input
             className="search"
-            placeholder="ค้นหาปกติ: keyword, โดเมน, error, แท็ก"
+            placeholder="ค้นหาคู่มือ: keyword, โดเมน, error, แท็ก"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
               setCategory("all");
             }}
           />
-        ) : (
+        ) : view === "chat" ? (
           <div className="chat-top-hint">คุยกับคู่มือในเครื่อง · ไม่ส่งออกเน็ต</div>
+        ) : (
+          <div className="chat-top-hint">บัญชีและส่วนขยายบนเครื่องนี้</div>
+        )}
+        {user && (
+          <div className="user-menu">
+            <button
+              type="button"
+              className="user-chip"
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-expanded={menuOpen}
+            >
+              <span className="avatar">{initials(user.display_name)}</span>
+              <span className="user-chip-text">
+                <strong>{user.display_name}</strong>
+                <small>{user.role === "admin" ? "ผู้ดูแลระบบ" : "เจ้าหน้าที่"}</small>
+              </span>
+            </button>
+            {menuOpen && (
+              <div className="user-dropdown">
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    goView("settings");
+                  }}
+                >
+                  ตั้งค่าบัญชี
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void logout();
+                  }}
+                >
+                  ออกจากระบบ
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </header>
 
       <div className="workspace" ref={workspaceRef}>
-      <aside className="sidebar" style={{ width: sidebarW, flexBasis: sidebarW }}>
+      <aside className={`sidebar${view !== "library" ? " is-hidden" : ""}`} style={{ width: sidebarW, flexBasis: sidebarW }}>
         <h2>หมวดหมู่</h2>
         <p className="drag-hint">ลากหมวด (⋮⋮) ไปวางบนหมวดอื่น หรือลากโพสต์จากกลางมาวางที่หมวด</p>
         <button
@@ -661,17 +748,21 @@ export default function App() {
           onDropNote={(notePath, dest) => dropNote(notePath, dest)}
           onDropCategory={(from, parent) => dropCategory(from, parent)}
         />
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 16 }}>
-          <button className="secondary" onClick={() => {
-            void requestLeave([activePane], () => setShowNew(true));
-          }}>
-            เขียนโพสต์ใหม่
-          </button>
-          <button className="secondary" onClick={() => setShowCat(true)}>
-            {category === "all" ? "เพิ่มหมวด" : "เพิ่มหมวดย่อย"}
-          </button>
+        <div className="side-actions">
+          <div className="side-group">
+            <span className="side-label">สร้าง</span>
+            <button className="secondary" onClick={() => {
+              void requestLeave([activePane], () => setShowNew(true));
+            }}>
+              เขียนโพสต์ใหม่
+            </button>
+            <button className="secondary" onClick={() => setShowCat(true)}>
+              {category === "all" ? "เพิ่มหมวด" : "เพิ่มหมวดย่อย"}
+            </button>
+          </div>
           {category !== "all" && (
-            <>
+            <div className="side-group">
+              <span className="side-label">หมวดนี้</span>
               <button className="secondary" onClick={askRenameCategory}>
                 เปลี่ยนชื่อหมวด
               </button>
@@ -689,17 +780,24 @@ export default function App() {
               <button className="danger" onClick={() => removeCategory().catch((e) => setError(String(e)))}>
                 ลบหมวดนี้
               </button>
-            </>
+            </div>
           )}
-          <button className="ghost" onClick={() => openTrash().catch((e) => setError(String(e)))}>
-            ถังขยะ{lib.trash_count ? ` (${lib.trash_count})` : ""}
-          </button>
-          <button className="ghost" onClick={() => api.pickVault().then(refresh)}>
-            เลือกโฟลเดอร์คลัง
-          </button>
-          <button className="ghost" onClick={() => api.seedExamples().then(refresh)}>
-            ใส่ตัวอย่างคู่มือ
-          </button>
+          <div className="side-group">
+            <span className="side-label">ระบบ</span>
+            <button className="ghost" onClick={() => openTrash().catch((e) => setError(String(e)))}>
+              ถังขยะ{lib.trash_count ? ` (${lib.trash_count})` : ""}
+            </button>
+            {isAdmin && (
+              <button className="ghost" onClick={() => api.pickVault().then(refresh)}>
+                เลือกโฟลเดอร์คลัง
+              </button>
+            )}
+            {allowSeed && (
+              <button className="ghost" onClick={() => api.seedExamples().then(refresh)}>
+                ใส่ตัวอย่างคู่มือ
+              </button>
+            )}
+          </div>
         </div>
         <div className={`status ${lib.ollama.reachable ? "ok" : "bad"}`}>{lib.ollama.message}</div>
         {lib.ollama.chat_model && (
@@ -708,6 +806,7 @@ export default function App() {
         <div className="vault">{lib.vault_path}</div>
       </aside>
 
+      {view === "library" && (
       <Sash
         label="ขยายแถบหมวดหมู่"
         onDrag={(x) => {
@@ -715,14 +814,17 @@ export default function App() {
           setSidebarW(clamp(x - left, 180, 480));
         }}
       />
+      )}
 
       <ChatPage
         hidden={view !== "chat"}
         ollama={lib.ollama}
+        allowOcr={allowOcr}
         onOpenNote={(path) => openNoteFromChat(path).catch((e) => setError(String(e)))}
       />
+      <SettingsPage hidden={view !== "settings"} />
       <section
-        className={`list-col${view === "chat" ? " is-hidden" : ""}`}
+        className={`list-col${view !== "library" ? " is-hidden" : ""}`}
         style={{ width: listW, flexBasis: listW }}
       >
         <h2>
@@ -763,12 +865,19 @@ export default function App() {
                 {starredNotes.has(n.path) ? "★ " : ""}
                 {n.title}
               </strong>
-              <div className="meta">
-                {n.category}
-                {n.tags.length ? ` · ${n.tags.join(", ")}` : ""}
-              </div>
+              <div className="meta">{n.category}</div>
+              {n.tags.length > 0 && (
+                <div className="tags compact">
+                  {n.tags.slice(0, 4).map((t) => (
+                    <span className="tag" key={t}>
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              )}
               {n.snippet ? <div className="meta">{n.snippet}</div> : null}
             </div>
+            {allowSplit && (
             <button
               type="button"
               className="split-side-btn"
@@ -781,6 +890,7 @@ export default function App() {
             >
               ⊞
             </button>
+            )}
             <button
               type="button"
               className={`star-btn light ${starredNotes.has(n.path) ? "on" : ""}`}
@@ -797,7 +907,7 @@ export default function App() {
         ))}
       </section>
 
-      {view !== "chat" && (
+      {view === "library" && (
         <Sash
           label="ขยายแถบรายการบทความ"
           onDrag={(x) => {
@@ -810,7 +920,7 @@ export default function App() {
 
       <div
         ref={editorsRef}
-        className={`editors${view === "chat" ? " is-hidden" : ""}`}
+        className={`editors${view !== "library" ? " is-hidden" : ""}`}
       >
         <div
           className="editor-pane"
@@ -847,7 +957,10 @@ export default function App() {
           onSplit={() => startSplit(0)}
           onClose={() => closePane(0)}
           onBackChat={() => goView("chat")}
-          autoSave={autoSave}
+          autoSave={effectiveAutoSave}
+          allowOcr={allowOcr}
+          allowSplit={allowSplit}
+          allowChat={allowChat}
         />
         </div>
         {split && (
@@ -904,7 +1017,10 @@ export default function App() {
               onSplit={() => startSplit(1)}
               onClose={() => closePane(1)}
               onBackChat={() => goView("chat")}
-              autoSave={autoSave}
+              autoSave={effectiveAutoSave}
+              allowOcr={allowOcr}
+              allowSplit={allowSplit}
+              allowChat={allowChat}
             />
             </div>
           </>
@@ -1055,7 +1171,7 @@ export default function App() {
               {unsaved.titles.length === 1
                 ? ` ใน “${unsaved.titles[0]}”`
                 : `: ${unsaved.titles.map((t) => `“${t}”`).join(" และ ")}`}
-              {autoSave ? "" : " ต้องการบันทึกก่อนไปหน้าอื่นหรือไม่?"}
+              {effectiveAutoSave ? "" : " ต้องการบันทึกก่อนไปหน้าอื่นหรือไม่?"}
             </p>
             <div className="toolbar">
               <button
@@ -1126,6 +1242,13 @@ export default function App() {
       )}
     </div>
   );
+}
+
+function initials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
 }
 
 function PromptDialog({

@@ -83,6 +83,9 @@ export function ReaderPane({
   onClose,
   onBackChat,
   autoSave,
+  allowOcr = true,
+  allowSplit = true,
+  allowChat = true,
 }: {
   pane: PaneState;
   paneId: number;
@@ -111,6 +114,9 @@ export function ReaderPane({
   onClose: () => void;
   onBackChat: () => void;
   autoSave: boolean;
+  allowOcr?: boolean;
+  allowSplit?: boolean;
+  allowChat?: boolean;
 }) {
   const { note, draft, editing } = pane;
   const [ocrOpen, setOcrOpen] = useState(false);
@@ -144,7 +150,7 @@ export function ReaderPane({
           {note ? note.title : "ว่าง"}
         </span>
         <div className="pane-actions">
-          {!split && (
+          {allowSplit && !split && (
             <button type="button" className="secondary" onClick={onSplit} disabled={!note}>
               แยกจอ
             </button>
@@ -162,16 +168,18 @@ export function ReaderPane({
       {!note && (
         <div className="empty">
           คลิกบทความทางซ้ายเพื่อเปิดที่จอนี้
-          {!split ? " · หรือเปิดแท็บ แชท AI" : ""}
+          {allowChat && !split ? " · หรือเปิดแท็บ แชท AI" : ""}
         </div>
       )}
 
       {note && draft && !editing && (
         <>
           <div className="toolbar">
-            <button className="secondary" onClick={onBackChat}>
-              กลับไปแชท
-            </button>
+            {allowChat && (
+              <button className="secondary" onClick={onBackChat}>
+                กลับไปแชท
+              </button>
+            )}
             <button
               className="secondary"
               onClick={() => {
@@ -182,9 +190,11 @@ export function ReaderPane({
             >
               แก้ไข
             </button>
-            <button className="secondary" onClick={() => setOcrOpen(true)}>
-              อ่านข้อความจากรูป
-            </button>
+            {allowOcr && (
+              <button className="secondary" onClick={() => setOcrOpen(true)}>
+                อ่านข้อความจากรูป
+              </button>
+            )}
             <button className="secondary" onClick={onRename}>
               เปลี่ยนชื่อ
             </button>
@@ -250,9 +260,11 @@ export function ReaderPane({
             <button className="secondary" onClick={onAttach}>
               แนบรูป
             </button>
-            <button className="secondary" onClick={() => setOcrOpen(true)}>
-              อ่านข้อความจากรูป
-            </button>
+            {allowOcr && (
+              <button className="secondary" onClick={() => setOcrOpen(true)}>
+                อ่านข้อความจากรูป
+              </button>
+            )}
           </div>
           <div className="editor-grid">
             <div>

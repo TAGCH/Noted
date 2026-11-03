@@ -1,3 +1,4 @@
+mod auth;
 mod db;
 mod models;
 mod note_parse;
@@ -485,6 +486,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .manage(auth::AuthState::default())
         .invoke_handler(tauri::generate_handler![
             load_library,
             pick_vault,
@@ -511,7 +513,16 @@ pub fn run() {
             rename_note,
             move_note,
             toggle_star_note,
-            toggle_star_category
+            toggle_star_category,
+            auth::auth_status,
+            auth::setup_admin,
+            auth::login,
+            auth::logout,
+            auth::list_users,
+            auth::create_user,
+            auth::set_user_disabled,
+            auth::change_password,
+            auth::set_user_extensions
         ])
         .setup(|app| {
             let _ = app.path().app_config_dir();

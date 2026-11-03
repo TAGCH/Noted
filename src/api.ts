@@ -2,8 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AskResult,
   AttachedImage,
+  AuthStatus,
+  AuthUser,
   ChatTurn,
   LibraryState,
+  LoginResult,
   Note,
   SaveNoteInput,
   SearchHit,
@@ -59,4 +62,56 @@ export const api = {
   moveNote: (path: string, category: string) => invoke<Note>("move_note", { path, category }),
   toggleStarNote: (path: string) => invoke<boolean>("toggle_star_note", { path }),
   toggleStarCategory: (name: string) => invoke<boolean>("toggle_star_category", { name }),
+  authStatus: (token?: string | null) =>
+    invoke<AuthStatus>("auth_status", { token: token ?? null }),
+  setupAdmin: (username: string, displayName: string, password: string) =>
+    invoke<LoginResult>("setup_admin", {
+      username,
+      displayName,
+      display_name: displayName,
+      password,
+    }),
+  login: (username: string, password: string) => invoke<LoginResult>("login", { username, password }),
+  logout: (token: string) => invoke<void>("logout", { token }),
+  listUsers: (token: string) => invoke<AuthUser[]>("list_users", { token }),
+  createUser: (
+    token: string,
+    input: { username: string; displayName: string; password: string; role: string }
+  ) =>
+    invoke<AuthUser>("create_user", {
+      token,
+      username: input.username,
+      displayName: input.displayName,
+      display_name: input.displayName,
+      password: input.password,
+      role: input.role,
+    }),
+  setUserDisabled: (token: string, userId: string, disabled: boolean) =>
+    invoke<AuthUser>("set_user_disabled", {
+      token,
+      userId,
+      user_id: userId,
+      disabled,
+    }),
+  changePassword: (
+    token: string,
+    input: { userId?: string | null; currentPassword?: string | null; newPassword: string }
+  ) =>
+    invoke<void>("change_password", {
+      token,
+      userId: input.userId ?? null,
+      user_id: input.userId ?? null,
+      currentPassword: input.currentPassword ?? null,
+      current_password: input.currentPassword ?? null,
+      newPassword: input.newPassword,
+      new_password: input.newPassword,
+    }),
+  setUserExtensions: (token: string, enabledExtensions: string[], userId?: string | null) =>
+    invoke<AuthUser>("set_user_extensions", {
+      token,
+      userId: userId ?? null,
+      user_id: userId ?? null,
+      enabledExtensions,
+      enabled_extensions: enabledExtensions,
+    }),
 };
