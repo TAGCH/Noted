@@ -822,7 +822,12 @@ export default function App() {
         allowOcr={allowOcr}
         onOpenNote={(path) => openNoteFromChat(path).catch((e) => setError(String(e)))}
       />
-      <SettingsPage hidden={view !== "settings"} />
+      <SettingsPage
+        hidden={view !== "settings"}
+        onContentImported={() => {
+          refresh().catch((e) => setError(String(e)));
+        }}
+      />
       <section
         className={`list-col${view !== "library" ? " is-hidden" : ""}`}
         style={{ width: listW, flexBasis: listW }}
@@ -830,7 +835,11 @@ export default function App() {
         <h2>
           {hits ? `ผลค้นหา (${hits.length})` : category === "all" ? "บทความ" : category}
         </h2>
-        <p className="list-hint">คลิกเปิดที่จอที่เลือก · ปุ่ม ⊞ หรือคลิกกลางเมาส์เปิดอีกจอ</p>
+        <p className="list-hint">
+          {allowSplit
+            ? "คลิกเปิดที่จอที่เลือก · ปุ่ม ⊞ หรือคลิกกลางเมาส์เปิดอีกจอ"
+            : "คลิกเปิดบทความทางขวา"}
+        </p>
         {visibleNotes.length === 0 && <div className="empty">ยังไม่มีบทความในมุมนี้</div>}
         {visibleNotes.map((n) => (
           <div

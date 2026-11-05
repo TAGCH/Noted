@@ -2,10 +2,10 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "./api";
 import { useAuth } from "./authContext";
 import { EXTENSIONS, type ExtensionId } from "./extensions";
-import type { AuthUser } from "./types";
+import type { AuthUser, TransferResult } from "./types";
 
-export function SettingsPage({ hidden }: { hidden?: boolean }) {
-  const { user, token, isAdmin, refreshUser } = useAuth();
+export function SettingsPage({ hidden, onContentImported }: { hidden?: boolean; onContentImported?: () => void }) {
+  const { user, token, isAdmin, refreshUser, logout } = useAuth();
   const [tab, setTab] = useState<"extensions" | "account" | "users">("extensions");
   const [error, setError] = useState<string | null>(null);
 
@@ -37,11 +37,16 @@ export function SettingsPage({ hidden }: { hidden?: boolean }) {
         <ExtensionsPanel
           token={token}
           user={user}
+          isAdmin={isAdmin}
           onUpdated={(next) => {
             setError(null);
             refreshUser(next);
           }}
           onError={setError}
+          onContentImported={onContentImported}
+          onSignedOut={() => {
+            void logout();
+          }}
         />
       )}
       {tab === "account" && <AccountPanel token={token} user={user} onError={setError} />}
@@ -55,13 +60,19 @@ export function SettingsPage({ hidden }: { hidden?: boolean }) {
 function ExtensionsPanel({
   token,
   user,
+  isAdmin,
   onUpdated,
   onError,
+  onContentImported,
+  onSignedOut,
 }: {
   token: string;
   user: AuthUser;
+  isAdmin: boolean;
   onUpdated: (user: AuthUser) => void;
   onError: (msg: string | null) => void;
+  onContentImported?: () => void;
+  onSignedOut: () => void;
 }) {
   const enabled = new Set(user.enabled_extensions);
   const [busy, setBusy] = useState<string | null>(null);
@@ -83,6 +94,12 @@ function ExtensionsPanel({
   }
 
   return (
+    <div>
+      {isAdmin && (
+        <p className="meta settings-note">
+          สวิตช์ด้านล่างมีผลกับบัญชีที่ล็อกอินอยู่ ชุดของเจ้าหน้าที่แต่ละคนตั้งได้ที่แท็บ ผู้ใช้
+        </p>
+      )}
     <div className="ext-grid">
       {EXTENSIONS.map((ext) => {
         const on = enabled.has(ext.id);
@@ -94,16 +111,82 @@ function ExtensionsPanel({
             </div>
             <button
               type="button"
-              className={on ? "" : "secondary"}
+              className={`switch${on ? " on" : ""}`}
+              role="switch"
+              aria-checked={on}
+              aria-label={ext.name}
               disabled={busy === ext.id}
               onClick={() => void toggle(ext.id)}
             >
-              {on ? "เปิดอยู่" : "ปิดอยู่"}
+              <span className="switch-knob" />
             </button>
           </article>
         );
       })}
     </div>
+    {isAdmin && (
+      <TransferCard token={token} onContentImported={onContentImported} onProfile={(result) => {
+        if (!result.still_signed_in) {
+          onSignedOut();
+          return;
+        }
+        if (result.user) onUpdated(result.user);
+      }} />
+    )}
+    </div>
+  );
+}
+
+function TransferCard({
+  token,
+  onContentImported,
+  onProfile,
+}: {
+  token: string;
+  onContentImported?: () => void;
+  onProfile: (result: TransferResult) => void;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(id: string, action: () => Promise<TransferResult>) {
+    setBusy(id);
+    setNote(null);
+    setError(null);
+    try {
+      const result = await action();
+      if (result.cancelled) return;
+      setNote(result.message);
+      if (result.kind === "content" && id === "import") onContentImported?.();
+      if (result.kind === "profile") onProfile(result);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <article className="ext-card transfer-card">
+      <div>
+        <h3>นำเข้าและส่งออก</h3>
+        <p>ส่งออกคลังคู่มือหรือบัญชีบนเครื่องนี้ แล้วนำไฟล์เดิมกลับเข้ามาได้ เนื้อหาที่ชื่อซ้ำจะถูกเขียนทับ</p>
+      </div>
+      <div className="transfer-actions">
+        <button type="button" disabled={busy !== null} onClick={() => void run("content", () => api.exportContent(token))}>
+          {busy === "content" ? "กำลังส่งออก…" : "ส่งออกเนื้อหา"}
+        </button>
+        <button type="button" className="secondary" disabled={busy !== null} onClick={() => void run("profile", () => api.exportProfile(token))}>
+          {busy === "profile" ? "กำลังส่งออก…" : "ส่งออกโปรไฟล์"}
+        </button>
+        <button type="button" className="secondary" disabled={busy !== null} onClick={() => void run("import", () => api.importTransfer(token))}>
+          {busy === "import" ? "กำลังนำเข้า…" : "นำเข้า"}
+        </button>
+      </div>
+      {note && <p className="ok-msg">{note}</p>}
+      {error && <p className="settings-error">{error}</p>}
+    </article>
   );
 }
 
@@ -176,6 +259,71 @@ function AccountPanel({
   );
 }
 
+function LoginPolicyCard({ token }: { token: string }) {
+  const [required, setRequired] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listLoginAccounts()
+      .then((dir) => {
+        if (!cancelled) setRequired(dir.password_required);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function save(next: boolean) {
+    if (next === required) return;
+    setBusy(true);
+    setSaved(null);
+    setError(null);
+    try {
+      const value = await api.setPasswordRequired(token, next);
+      setRequired(value);
+      setSaved(value ? "เปิดใช้รหัสผ่านแล้ว" : "ปิดรหัสผ่านแล้ว กดโปรไฟล์แล้วเข้าได้เลย");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <article className="ext-card policy-card">
+      <div>
+        <h3>รหัสผ่านตอนเข้าใช้งาน</h3>
+        <p>
+          เปิดอยู่ต้องใส่รหัสหลังเลือกโปรไฟล์ ปิดแล้วกดโปรไฟล์เพื่อเข้าได้ทันที รหัสที่ตั้งไว้ยังอยู่
+          พอเปิดกลับมาใช้รหัสเดิมได้
+        </p>
+        {saved && <p className="ok-msg">{saved}</p>}
+        {error && <p className="settings-error">{error}</p>}
+      </div>
+      <div className="policy-actions">
+        <button type="button" className={required ? "" : "secondary"} disabled={busy || required === null} onClick={() => void save(true)}>
+          ต้องใช้รหัส
+        </button>
+        <button
+          type="button"
+          className={required === false ? "" : "secondary"}
+          disabled={busy || required === null}
+          onClick={() => void save(false)}
+        >
+          ไม่ต้องใช้รหัส
+        </button>
+      </div>
+    </article>
+  );
+}
+
 function UsersPanel({
   token,
   me,
@@ -222,6 +370,7 @@ function UsersPanel({
 
   return (
     <div className="users-panel">
+      <LoginPolicyCard token={token} />
       <form className="settings-form create-user" onSubmit={onCreate}>
         <h3>เพิ่มผู้ใช้</h3>
         <div className="form-row">
@@ -263,6 +412,34 @@ function UsersPanel({
               <div className="meta">
                 @{u.username} · {u.role === "admin" ? "ผู้ดูแล" : "เจ้าหน้าที่"}
                 {u.disabled ? " · ปิดใช้งาน" : ""}
+              </div>
+              <div className="ext-mini">
+                {EXTENSIONS.map((ext) => {
+                  const on = u.enabled_extensions.includes(ext.id);
+                  return (
+                    <button
+                      key={ext.id}
+                      type="button"
+                      className={`ext-chip${on ? " on" : ""}`}
+                      title={ext.description}
+                      onClick={async () => {
+                        onError(null);
+                        try {
+                          const next = on
+                            ? u.enabled_extensions.filter((id) => id !== ext.id)
+                            : [...u.enabled_extensions, ext.id];
+                          const updated = await api.setUserExtensions(token, next, u.id);
+                          if (updated.id === me.id) onMeUpdated(updated);
+                          await reload();
+                        } catch (e) {
+                          onError(String(e));
+                        }
+                      }}
+                    >
+                      {ext.name}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             {u.id !== me.id && (

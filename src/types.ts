@@ -88,6 +88,19 @@ export type TrashItem = {
   note_count: number;
 };
 
+export type LoginDirectory = {
+  password_required: boolean;
+  accounts: LoginAccount[];
+};
+
+export type LoginAccount = {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "admin" | "agent" | string;
+  disabled: boolean;
+};
+
 export type AuthUser = {
   id: string;
   username: string;
@@ -100,6 +113,14 @@ export type AuthUser = {
 
 export type AuthStatus = {
   needs_setup: boolean;
+  user: AuthUser | null;
+};
+
+export type TransferResult = {
+  cancelled: boolean;
+  message: string;
+  kind: string;
+  still_signed_in: boolean;
   user: AuthUser | null;
 };
 

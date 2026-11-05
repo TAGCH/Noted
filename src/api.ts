@@ -4,6 +4,8 @@ import type {
   AttachedImage,
   AuthStatus,
   AuthUser,
+  LoginAccount,
+  LoginDirectory,
   ChatTurn,
   LibraryState,
   LoginResult,
@@ -11,6 +13,7 @@ import type {
   SaveNoteInput,
   SearchHit,
   TrashItem,
+  TransferResult,
 } from "./types";
 
 export const api = {
@@ -72,6 +75,12 @@ export const api = {
       password,
     }),
   login: (username: string, password: string) => invoke<LoginResult>("login", { username, password }),
+  listLoginAccounts: () => invoke<LoginDirectory>("list_login_accounts"),
+  setPasswordRequired: (token: string, required: boolean) =>
+    invoke<boolean>("set_password_required", { token, required }),
+  exportContent: (token: string) => invoke<TransferResult>("export_content", { token }),
+  exportProfile: (token: string) => invoke<TransferResult>("export_profile", { token }),
+  importTransfer: (token: string) => invoke<TransferResult>("import_transfer", { token }),
   logout: (token: string) => invoke<void>("logout", { token }),
   listUsers: (token: string) => invoke<AuthUser[]>("list_users", { token }),
   createUser: (

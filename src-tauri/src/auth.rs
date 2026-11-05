@@ -55,9 +55,25 @@ pub struct StoredUser {
     pub created_at: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+fn default_password_required() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize)]
 struct UserFile {
+    #[serde(default = "default_password_required")]
+    password_required: bool,
+    #[serde(default)]
     users: Vec<StoredUser>,
+}
+
+impl Default for UserFile {
+    fn default() -> Self {
+        Self {
+            password_required: true,
+            users: Vec::new(),
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -295,7 +311,7 @@ pub fn login(
     if user.disabled {
         return Err("บัญชีนี้ถูกปิดใช้งาน".into());
     }
-    if !verify_password(&password, &user.password_hash) {
+    if file.password_required && !verify_password(&password, &user.password_hash) {
         return Err("ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง".into());
     }
     let token = random_id() + &random_id();
@@ -308,6 +324,63 @@ pub fn login(
         token,
         user: PublicUser::from(user),
     })
+}
+
+#[derive(Serialize, Clone)]
+pub struct LoginAccount {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub disabled: bool,
+}
+
+#[derive(Serialize)]
+pub struct LoginDirectory {
+    pub password_required: bool,
+    pub accounts: Vec<LoginAccount>,
+}
+
+/// Public profiles for the local sign-in picker. No password hashes.
+#[tauri::command]
+pub fn list_login_accounts(app: AppHandle) -> Result<LoginDirectory, String> {
+    let file = load_file(&app)?;
+    let mut accounts: Vec<LoginAccount> = file
+        .users
+        .iter()
+        .map(|u| LoginAccount {
+            id: u.id.clone(),
+            username: u.username.clone(),
+            display_name: u.display_name.clone(),
+            role: u.role.clone(),
+            disabled: u.disabled,
+        })
+        .collect();
+    accounts.sort_by(|a, b| {
+        let rank = |role: &str| if role == "admin" { 0 } else { 1 };
+        rank(&a.role)
+            .cmp(&rank(&b.role))
+            .then(a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+    });
+    Ok(LoginDirectory {
+        password_required: file.password_required,
+        accounts,
+    })
+}
+
+#[tauri::command]
+pub fn set_password_required(
+    app: AppHandle,
+    state: State<AuthState>,
+    token: String,
+    required: bool,
+) -> Result<bool, String> {
+    let actor = session_user(&app, &state, &token)?;
+    require_admin(&actor)?;
+    let mut file = load_file(&app)?;
+    file.password_required = required;
+    save_file(&app, &file)?;
+    Ok(file.password_required)
 }
 
 #[tauri::command]
@@ -460,4 +533,121 @@ pub fn set_user_extensions(
     let public = PublicUser::from(&file.users[idx]);
     save_file(&app, &file)?;
     Ok(public)
+}
+
+pub fn require_admin_token(app: &AppHandle, state: &AuthState, token: &str) -> Result<(), String> {
+    let actor = session_user(app, state, token)?;
+    require_admin(&actor)
+}
+
+#[derive(Serialize)]
+struct ProfileBundle<'a> {
+    kind: &'a str,
+    version: u32,
+    password_required: bool,
+    users: &'a [StoredUser],
+}
+
+#[derive(Deserialize)]
+struct ProfileBundleIn {
+    kind: String,
+    version: u32,
+    #[serde(default = "default_password_required")]
+    password_required: bool,
+    users: Vec<StoredUser>,
+}
+
+#[derive(Serialize)]
+pub struct ProfileImport {
+    pub still_signed_in: bool,
+    pub user: Option<PublicUser>,
+    pub count: usize,
+}
+
+pub fn profile_export_json(app: &AppHandle) -> Result<(String, usize), String> {
+    let file = load_file(app)?;
+    let json = serde_json::to_string_pretty(&ProfileBundle {
+        kind: "supportkb-profile",
+        version: 1,
+        password_required: file.password_required,
+        users: &file.users,
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((json, file.users.len()))
+}
+
+pub fn import_profile(app: &AppHandle, state: &AuthState, raw: &str, token: &str) -> Result<ProfileImport, String> {
+    require_admin_token(app, state, token)?;
+    let bundle: ProfileBundleIn = serde_json::from_str(raw).map_err(|_| "ไฟล์โปรไฟล์อ่านไม่ได้".to_string())?;
+    if bundle.kind != "supportkb-profile" || bundle.version != 1 {
+        return Err("ไม่ใช่ไฟล์โปรไฟล์ของ SupportKB".into());
+    }
+    let users = validate_imported_users(bundle.users)?;
+    let count = users.len();
+    let file = UserFile {
+        password_required: bundle.password_required,
+        users,
+    };
+    save_file(app, &file)?;
+    let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+    sessions.retain(|_, id| file.users.iter().any(|u| &u.id == id && !u.disabled));
+    let user = sessions
+        .get(token)
+        .and_then(|id| file.users.iter().find(|u| &u.id == id))
+        .map(PublicUser::from);
+    Ok(ProfileImport {
+        still_signed_in: user.is_some(),
+        user,
+        count,
+    })
+}
+
+fn validate_imported_users(users: Vec<StoredUser>) -> Result<Vec<StoredUser>, String> {
+    if users.is_empty() {
+        return Err("ไฟล์โปรไฟล์ไม่มีบัญชี".into());
+    }
+    let mut seen_ids = Vec::new();
+    let mut seen_names = Vec::new();
+    let mut out = Vec::new();
+    for user in users {
+        let id = user.id.trim().to_string();
+        if id.len() < 8 || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("รหัสบัญชีในไฟล์ไม่ถูกต้อง".into());
+        }
+        if seen_ids.contains(&id) {
+            return Err("มีรหัสบัญชีซ้ำในไฟล์".into());
+        }
+        seen_ids.push(id.clone());
+        let username = normalize_username(&user.username)?;
+        if seen_names.contains(&username) {
+            return Err(format!("ชื่อผู้ใช้ {username} ซ้ำในไฟล์"));
+        }
+        seen_names.push(username.clone());
+        let role = check_role(&user.role)?;
+        if !user.password_hash.contains("argon2") {
+            return Err(format!("รหัสผ่านของ {username} ไม่ใช่รูปแบบที่บันทึกไว้"));
+        }
+        let display = user.display_name.trim();
+        if display.is_empty() {
+            return Err(format!("บัญชี {username} ไม่มีชื่อที่แสดง"));
+        }
+        out.push(StoredUser {
+            id,
+            username,
+            display_name: display.to_string(),
+            role,
+            password_hash: user.password_hash,
+            enabled_extensions: sanitize_extensions(&user.enabled_extensions),
+            disabled: user.disabled,
+            created_at: if user.created_at.trim().is_empty() {
+                chrono::Local::now().format("%Y-%m-%d").to_string()
+            } else {
+                user.created_at
+            },
+        });
+    }
+    if !out.iter().any(|u| u.role == "admin" && !u.disabled) {
+        return Err("ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน".into());
+    }
+    Ok(out)
 }

@@ -6,13 +6,15 @@ mod ollama;
 mod organize;
 mod seed;
 mod trash;
+mod transfer;
 mod vault;
 
 use models::{
     AskResult, AttachImageBytes, AttachedImage, ChatTurn, LibraryState, Note, SaveNoteInput,
     SearchHit, TrashItem,
 };
-use tauri::{AppHandle, Manager};
+use std::path::PathBuf;
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
@@ -481,6 +483,109 @@ fn toggle_star_category(app: AppHandle, name: String) -> Result<bool, String> {
     organize::toggle_star_category(&vault, &name)
 }
 
+#[tauri::command]
+async fn export_content(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<transfer::TransferResult, String> {
+    auth::require_admin_token(&app, &state, &token)?;
+    let Some(path) = pick_save_path(app.clone(), "ส่งออกเนื้อหา", "supportkb-content.zip", "zip").await? else {
+        return Ok(transfer::TransferResult::cancelled());
+    };
+    let count = transfer::write_content_zip(&app, &path)?;
+    Ok(transfer::TransferResult {
+        cancelled: false,
+        message: format!("ส่งออกเนื้อหา {count} ไฟล์แล้ว"),
+        kind: "content".into(),
+        still_signed_in: true,
+        user: None,
+    })
+}
+
+#[tauri::command]
+async fn export_profile(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<transfer::TransferResult, String> {
+    auth::require_admin_token(&app, &state, &token)?;
+    let Some(path) = pick_save_path(app.clone(), "ส่งออกโปรไฟล์", "supportkb-profile.json", "json").await? else {
+        return Ok(transfer::TransferResult::cancelled());
+    };
+    let (json, count) = auth::profile_export_json(&app)?;
+    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    Ok(transfer::TransferResult {
+        cancelled: false,
+        message: format!("ส่งออกโปรไฟล์ {count} บัญชีแล้ว"),
+        kind: "profile".into(),
+        still_signed_in: true,
+        user: None,
+    })
+}
+
+#[tauri::command]
+async fn import_transfer(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<transfer::TransferResult, String> {
+    auth::require_admin_token(&app, &state, &token)?;
+    let Some(path) = pick_open_path(app.clone()).await? else {
+        return Ok(transfer::TransferResult::cancelled());
+    };
+    transfer::import_any(&app, &state, &path, &token)
+}
+
+async fn pick_save_path(app: AppHandle, title: &str, file_name: &str, ext: &str) -> Result<Option<PathBuf>, String> {
+    let title = title.to_string();
+    let file_name = file_name.to_string();
+    let ext_owned = ext.to_string();
+    let ext_filter = ext_owned.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(&title)
+            .set_file_name(&file_name)
+            .add_filter(&ext_filter.to_uppercase(), &[ext_filter.as_str()])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match picked {
+        Some(file) => {
+            let path = file.into_path().map_err(|e| e.to_string())?;
+            Ok(Some(ensure_extension(path, &ext_owned)))
+        }
+        None => Ok(None),
+    }
+}
+
+async fn pick_open_path(app: AppHandle) -> Result<Option<PathBuf>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("นำเข้าเนื้อหาหรือโปรไฟล์")
+            .add_filter("SupportKB", &["zip", "json"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match picked {
+        Some(file) => Ok(Some(file.into_path().map_err(|e| e.to_string())?)),
+        None => Ok(None),
+    }
+}
+
+fn ensure_extension(path: PathBuf, ext: &str) -> PathBuf {
+    let current = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    if current.eq_ignore_ascii_case(ext) {
+        path
+    } else {
+        path.with_extension(ext)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -517,12 +622,17 @@ pub fn run() {
             auth::auth_status,
             auth::setup_admin,
             auth::login,
+            auth::list_login_accounts,
+            auth::set_password_required,
             auth::logout,
             auth::list_users,
             auth::create_user,
             auth::set_user_disabled,
             auth::change_password,
-            auth::set_user_extensions
+            auth::set_user_extensions,
+            export_content,
+            export_profile,
+            import_transfer
         ])
         .setup(|app| {
             let _ = app.path().app_config_dir();
