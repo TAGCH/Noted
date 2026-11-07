@@ -32,6 +32,34 @@ export type OllamaStatus = {
   message: string;
 };
 
+export type MachineSpec = {
+  ram_gb: number;
+  available_ram_gb: number;
+  cpu_cores: number;
+  checked: boolean;
+};
+
+export type AiModelCard = {
+  id: string;
+  kind: "chat" | "embed" | string;
+  params: string;
+  min_ram_gb: number;
+  size_gb: number;
+  installed: boolean;
+  active: boolean;
+  verdict: "ok" | "tight" | "no" | "unknown" | string;
+  verdict_reason: string;
+};
+
+export type AiModelBoard = {
+  machine: MachineSpec;
+  ollama_ok: boolean;
+  ollama_message: string;
+  active_chat: string | null;
+  active_embed: string | null;
+  models: AiModelCard[];
+};
+
 export type LibraryState = {
   vault_path: string;
   categories: Category[];
@@ -40,6 +68,7 @@ export type LibraryState = {
   trash_count: number;
   starred_notes: string[];
   starred_categories: string[];
+  category_colors: Record<string, string>;
 };
 
 export type SearchHit = {
@@ -99,6 +128,15 @@ export type LoginAccount = {
   display_name: string;
   role: "admin" | "agent" | string;
   disabled: boolean;
+};
+
+export type TrashedAccount = {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "admin" | "agent" | string;
+  deleted_at: string;
+  expires_at: string;
 };
 
 export type AuthUser = {

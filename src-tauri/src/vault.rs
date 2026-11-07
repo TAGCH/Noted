@@ -292,6 +292,7 @@ pub fn state_payload(vault: PathBuf, ollama: crate::models::OllamaStatus) -> Res
         trash_count: crate::trash::trash_count(&vault),
         starred_notes: crate::organize::load_stars(&vault).notes,
         starred_categories: crate::organize::load_stars(&vault).categories,
+        category_colors: crate::organize::load_category_colors(&vault),
     })
 }
 

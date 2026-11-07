@@ -59,12 +59,46 @@ fn default_password_required() -> bool {
     true
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct TrashedUser {
+    pub user: StoredUser,
+    pub deleted_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct TrashedAccount {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub deleted_at: String,
+    pub expires_at: String,
+}
+
+impl From<&TrashedUser> for TrashedAccount {
+    fn from(item: &TrashedUser) -> Self {
+        Self {
+            id: item.user.id.clone(),
+            username: item.user.username.clone(),
+            display_name: item.user.display_name.clone(),
+            role: item.user.role.clone(),
+            deleted_at: item.deleted_at.clone(),
+            expires_at: item.expires_at.clone(),
+        }
+    }
+}
+
+const ACCOUNT_TRASH_DAYS: i64 = 7;
+
 #[derive(Serialize, Deserialize)]
 struct UserFile {
     #[serde(default = "default_password_required")]
     password_required: bool,
     #[serde(default)]
     users: Vec<StoredUser>,
+    #[serde(default)]
+    trashed: Vec<TrashedUser>,
 }
 
 impl Default for UserFile {
@@ -72,8 +106,29 @@ impl Default for UserFile {
         Self {
             password_required: true,
             users: Vec::new(),
+            trashed: Vec::new(),
         }
     }
+}
+
+fn now_rfc3339() -> String {
+    chrono::Local::now().to_rfc3339()
+}
+
+fn expires_rfc3339() -> String {
+    (chrono::Local::now() + chrono::Duration::days(ACCOUNT_TRASH_DAYS)).to_rfc3339()
+}
+
+fn is_expired(expires_at: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(expires_at)
+        .map(|dt| chrono::Local::now().timestamp() > dt.timestamp())
+        .unwrap_or(true)
+}
+
+fn purge_expired_accounts(file: &mut UserFile) -> bool {
+    let before = file.trashed.len();
+    file.trashed.retain(|item| !is_expired(&item.expires_at));
+    before != file.trashed.len()
 }
 
 #[derive(Serialize, Clone)]
@@ -125,13 +180,35 @@ fn load_file(app: &AppHandle) -> Result<UserFile, String> {
         return Ok(UserFile::default());
     }
     let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&raw).map_err(|e| e.to_string())
+    let mut file: UserFile = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if purge_expired_accounts(&mut file) {
+        save_file(app, &file)?;
+    }
+    Ok(file)
 }
 
 fn save_file(app: &AppHandle, file: &UserFile) -> Result<(), String> {
     let path = users_path(app)?;
     let raw = serde_json::to_string_pretty(file).map_err(|e| e.to_string())?;
     std::fs::write(path, raw).map_err(|e| e.to_string())
+}
+
+fn active_admin_count(users: &[StoredUser], skip_id: Option<&str>) -> usize {
+    users
+        .iter()
+        .filter(|u| u.role == "admin" && !u.disabled && skip_id.map(|id| u.id != id).unwrap_or(true))
+        .count()
+}
+
+fn verify_account_password(file: &UserFile, user: &StoredUser, password: &str) -> Result<(), String> {
+    if !file.password_required {
+        return Ok(());
+    }
+    if verify_password(password, &user.password_hash) {
+        Ok(())
+    } else {
+        Err("ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง".into())
+    }
 }
 
 fn hash_password(password: &str) -> Result<String, String> {
@@ -459,15 +536,8 @@ pub fn set_user_disabled(
         .iter()
         .position(|u| u.id == user_id)
         .ok_or_else(|| "ไม่พบบัญชี".to_string())?;
-    if file.users[idx].role == "admin" && disabled {
-        let other_admins = file
-            .users
-            .iter()
-            .filter(|u| u.role == "admin" && !u.disabled && u.id != user_id)
-            .count();
-        if other_admins == 0 {
-            return Err("ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน".into());
-        }
+    if file.users[idx].role == "admin" && disabled && active_admin_count(&file.users, Some(&user_id)) == 0 {
+        return Err("ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน".into());
     }
     file.users[idx].disabled = disabled;
     let public = PublicUser::from(&file.users[idx]);
@@ -578,6 +648,50 @@ pub fn profile_export_json(app: &AppHandle) -> Result<(String, usize), String> {
 
 pub fn import_profile(app: &AppHandle, state: &AuthState, raw: &str, token: &str) -> Result<ProfileImport, String> {
     require_admin_token(app, state, token)?;
+    apply_imported_profiles(app, state, raw, Some(token))
+}
+
+/// Import profiles from the landing page. New usernames are added; matching usernames are updated.
+pub fn bootstrap_import_profile(app: &AppHandle, raw: &str) -> Result<ProfileImport, String> {
+    let bundle: ProfileBundleIn = serde_json::from_str(raw).map_err(|_| "ไฟล์โปรไฟล์อ่านไม่ได้".to_string())?;
+    if bundle.kind != "supportkb-profile" || bundle.version != 1 {
+        return Err("ไม่ใช่ไฟล์โปรไฟล์ของ SupportKB".into());
+    }
+    let incoming = validate_imported_users(bundle.users)?;
+    let incoming_count = incoming.len();
+    let mut file = load_file(app)?;
+    let replacing_all = file.users.is_empty();
+    for user in incoming {
+        if let Some(existing) = file
+            .users
+            .iter_mut()
+            .find(|u| u.username == user.username || u.id == user.id)
+        {
+            *existing = user;
+        } else {
+            file.users.push(user);
+        }
+    }
+    if !file.users.iter().any(|u| u.role == "admin" && !u.disabled) {
+        return Err("ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน".into());
+    }
+    if replacing_all {
+        file.password_required = bundle.password_required;
+    }
+    save_file(app, &file)?;
+    Ok(ProfileImport {
+        still_signed_in: false,
+        user: None,
+        count: incoming_count,
+    })
+}
+
+fn apply_imported_profiles(
+    app: &AppHandle,
+    state: &AuthState,
+    raw: &str,
+    token: Option<&str>,
+) -> Result<ProfileImport, String> {
     let bundle: ProfileBundleIn = serde_json::from_str(raw).map_err(|_| "ไฟล์โปรไฟล์อ่านไม่ได้".to_string())?;
     if bundle.kind != "supportkb-profile" || bundle.version != 1 {
         return Err("ไม่ใช่ไฟล์โปรไฟล์ของ SupportKB".into());
@@ -587,13 +701,14 @@ pub fn import_profile(app: &AppHandle, state: &AuthState, raw: &str, token: &str
     let file = UserFile {
         password_required: bundle.password_required,
         users,
+        trashed: Vec::new(),
     };
     save_file(app, &file)?;
     let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
     sessions.retain(|_, id| file.users.iter().any(|u| &u.id == id && !u.disabled));
-    let user = sessions
-        .get(token)
-        .and_then(|id| file.users.iter().find(|u| &u.id == id))
+    let user = token
+        .and_then(|tok| sessions.get(tok).cloned())
+        .and_then(|id| file.users.iter().find(|u| u.id == id))
         .map(PublicUser::from);
     Ok(ProfileImport {
         still_signed_in: user.is_some(),
@@ -650,4 +765,124 @@ fn validate_imported_users(users: Vec<StoredUser>) -> Result<Vec<StoredUser>, St
         return Err("ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน".into());
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub fn update_login_account(
+    app: AppHandle,
+    account_id: String,
+    display_name: String,
+    password: String,
+) -> Result<LoginAccount, String> {
+    let mut file = load_file(&app)?;
+    let idx = file
+        .users
+        .iter()
+        .position(|u| u.id == account_id)
+        .ok_or_else(|| "ไม่พบบัญชี".to_string())?;
+    if file.users[idx].disabled {
+        return Err("บัญชีนี้ถูกปิดใช้งาน".into());
+    }
+    verify_account_password(&file, &file.users[idx], &password)?;
+    let display = display_name.trim();
+    if display.is_empty() {
+        return Err("กรอกชื่อที่แสดง".into());
+    }
+    file.users[idx].display_name = display.to_string();
+    let account = LoginAccount {
+        id: file.users[idx].id.clone(),
+        username: file.users[idx].username.clone(),
+        display_name: file.users[idx].display_name.clone(),
+        role: file.users[idx].role.clone(),
+        disabled: file.users[idx].disabled,
+    };
+    save_file(&app, &file)?;
+    Ok(account)
+}
+
+#[tauri::command]
+pub fn trash_login_account(
+    app: AppHandle,
+    state: State<AuthState>,
+    account_id: String,
+    password: String,
+) -> Result<(), String> {
+    let mut file = load_file(&app)?;
+    let idx = file
+        .users
+        .iter()
+        .position(|u| u.id == account_id)
+        .ok_or_else(|| "ไม่พบบัญชี".to_string())?;
+    verify_account_password(&file, &file.users[idx], &password)?;
+    if file.users[idx].role == "admin" && active_admin_count(&file.users, Some(&account_id)) == 0 {
+        return Err("ต้องมีผู้ดูแลระบบที่ใช้งานได้อย่างน้อยหนึ่งคน".into());
+    }
+    let user = file.users.remove(idx);
+    file.trashed.push(TrashedUser {
+        user: user.clone(),
+        deleted_at: now_rfc3339(),
+        expires_at: expires_rfc3339(),
+    });
+    {
+        let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        sessions.retain(|_, uid| uid != &account_id);
+    }
+    save_file(&app, &file)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_trashed_accounts(app: AppHandle) -> Result<Vec<TrashedAccount>, String> {
+    let file = load_file(&app)?;
+    let mut items: Vec<TrashedAccount> = file.trashed.iter().map(TrashedAccount::from).collect();
+    items.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn restore_trashed_account(app: AppHandle, account_id: String) -> Result<LoginAccount, String> {
+    let mut file = load_file(&app)?;
+    let idx = file
+        .trashed
+        .iter()
+        .position(|item| item.user.id == account_id)
+        .ok_or_else(|| "ไม่พบรายการในถังขยะ".to_string())?;
+    let item = file.trashed.remove(idx);
+    if file.users.iter().any(|u| u.username == item.user.username) {
+        return Err("ชื่อผู้ใช้นี้มีแล้ว".into());
+    }
+    if file.users.iter().any(|u| u.id == item.user.id) {
+        return Err("มีรหัสบัญชีซ้ำในไฟล์".into());
+    }
+    let account = LoginAccount {
+        id: item.user.id.clone(),
+        username: item.user.username.clone(),
+        display_name: item.user.display_name.clone(),
+        role: item.user.role.clone(),
+        disabled: item.user.disabled,
+    };
+    file.users.push(item.user);
+    save_file(&app, &file)?;
+    Ok(account)
+}
+
+#[tauri::command]
+pub fn purge_trashed_account(app: AppHandle, account_id: String) -> Result<(), String> {
+    let mut file = load_file(&app)?;
+    let before = file.trashed.len();
+    file.trashed.retain(|item| item.user.id != account_id);
+    if file.trashed.len() == before {
+        return Err("ไม่พบรายการในถังขยะ".into());
+    }
+    save_file(&app, &file)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn empty_account_trash(app: AppHandle) -> Result<usize, String> {
+    let mut file = load_file(&app)?;
+    let count = file.trashed.len();
+    file.trashed.clear();
+    save_file(&app, &file)?;
+    Ok(count)
 }

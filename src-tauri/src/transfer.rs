@@ -146,6 +146,26 @@ pub fn import_any(app: &AppHandle, state: &AuthState, src: &Path, token: &str) -
     Err("เลือกไฟล์ .zip ของเนื้อหา หรือ .json ของโปรไฟล์".into())
 }
 
+pub fn bootstrap_import_profile(app: &AppHandle, src: &Path) -> Result<TransferResult, String> {
+    let ext = src
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "json" {
+        return Err("เลือกไฟล์ .json ของโปรไฟล์".into());
+    }
+    let raw = fs::read_to_string(src).map_err(|e| e.to_string())?;
+    let imported: ProfileImport = auth::bootstrap_import_profile(app, &raw)?;
+    Ok(TransferResult {
+        cancelled: false,
+        message: format!("นำเข้าโปรไฟล์ {} บัญชีแล้ว", imported.count),
+        kind: "profile".into(),
+        still_signed_in: false,
+        user: None,
+    })
+}
+
 fn skip_content_path(name: &str) -> bool {
     name == "_index.sqlite" || name == "_trash" || name.starts_with("_trash/") || name.split('/').any(|p| p == "..")
 }

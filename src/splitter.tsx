@@ -45,6 +45,24 @@ export function useStoredNumber(key: string, fallback: number, min: number, max:
   return [value, setValue] as const;
 }
 
+export function useStoredString(key: string, fallback: string) {
+  const [value, setValue] = useState(() => {
+    try {
+      return localStorage.getItem(key) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* ignore */
+    }
+  }, [key, value]);
+  return [value, setValue] as const;
+}
+
 export function Sash({
   onDrag,
   label,

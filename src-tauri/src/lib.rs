@@ -1,3 +1,4 @@
+mod ai_models;
 mod auth;
 mod db;
 mod export_note;
@@ -486,6 +487,12 @@ fn toggle_star_category(app: AppHandle, name: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn set_category_color(app: AppHandle, name: String, color: Option<String>) -> Result<String, String> {
+    let vault = vault::resolve_vault(&app)?;
+    organize::set_category_color(&vault, &name, color)
+}
+
+#[tauri::command]
 async fn export_note(app: AppHandle, input: ExportNoteInput) -> Result<export_note::ExportNoteResult, String> {
     let format = input.format.trim().trim_start_matches('.').to_ascii_lowercase();
     let ext = match format.as_str() {
@@ -598,6 +605,22 @@ async fn import_transfer(
     transfer::import_any(&app, &state, &path, &token)
 }
 
+#[tauri::command]
+async fn bootstrap_import_profile(
+    app: AppHandle,
+    lang: Option<String>,
+) -> Result<transfer::TransferResult, String> {
+    let title = if is_english(lang.as_deref()) {
+        "Import profiles"
+    } else {
+        "นำเข้าโปรไฟล์"
+    };
+    let Some(path) = pick_open_profile_path(app.clone(), title).await? else {
+        return Ok(transfer::TransferResult::cancelled());
+    };
+    transfer::bootstrap_import_profile(&app, &path)
+}
+
 async fn pick_save_path(app: AppHandle, title: &str, file_name: &str, ext: &str) -> Result<Option<PathBuf>, String> {
     let title = title.to_string();
     let file_name = file_name.to_string();
@@ -643,6 +666,23 @@ async fn pick_open_path(app: AppHandle, title: &str) -> Result<Option<PathBuf>, 
     }
 }
 
+async fn pick_open_profile_path(app: AppHandle, title: &str) -> Result<Option<PathBuf>, String> {
+    let title = title.to_string();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(&title)
+            .add_filter("JSON", &["json"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match picked {
+        Some(file) => Ok(Some(file.into_path().map_err(|e| e.to_string())?)),
+        None => Ok(None),
+    }
+}
+
 fn ensure_extension(path: PathBuf, ext: &str) -> PathBuf {
     let current = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     if current.eq_ignore_ascii_case(ext) {
@@ -650,6 +690,21 @@ fn ensure_extension(path: PathBuf, ext: &str) -> PathBuf {
     } else {
         path.with_extension(ext)
     }
+}
+
+#[tauri::command]
+async fn ai_model_board(app: AppHandle) -> Result<ai_models::AiModelBoard, String> {
+    ai_models::board(&app).await
+}
+
+#[tauri::command]
+fn set_ai_model(app: AppHandle, id: String) -> Result<String, String> {
+    ai_models::set_model(&app, &id)
+}
+
+#[tauri::command]
+async fn pull_ai_model(id: String) -> Result<String, String> {
+    ai_models::pull_model(&id).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -685,6 +740,7 @@ pub fn run() {
             move_note,
             toggle_star_note,
             toggle_star_category,
+            set_category_color,
             auth::auth_status,
             auth::setup_admin,
             auth::login,
@@ -696,10 +752,20 @@ pub fn run() {
             auth::set_user_disabled,
             auth::change_password,
             auth::set_user_extensions,
+            auth::update_login_account,
+            auth::trash_login_account,
+            auth::list_trashed_accounts,
+            auth::restore_trashed_account,
+            auth::purge_trashed_account,
+            auth::empty_account_trash,
             export_note,
             export_content,
             export_profile,
-            import_transfer
+            import_transfer,
+            bootstrap_import_profile,
+            ai_model_board,
+            set_ai_model,
+            pull_ai_model
         ])
         .setup(|app| {
             let _ = app.path().app_config_dir();

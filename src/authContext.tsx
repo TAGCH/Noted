@@ -17,6 +17,7 @@ type AuthContextValue = {
   setupAdmin: (username: string, displayName: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: (next?: AuthUser) => void;
+  refreshStatus: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -68,6 +69,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [user]
   );
 
+  const refreshStatus = useCallback(async () => {
+    const status = await api.authStatus(token);
+    setNeedsSetup(status.needs_setup);
+    setUser(status.user);
+    if (!status.user) {
+      sessionStorage.removeItem(TOKEN_KEY);
+      if (token) setToken(null);
+    }
+    setError(null);
+  }, [token]);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       ready,
@@ -100,8 +112,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshUser: (next) => {
         if (next) setUser(next);
       },
+      refreshStatus,
     }),
-    [applySession, hasExt, needsSetup, ready, token, user]
+    [applySession, hasExt, needsSetup, ready, refreshStatus, token, user]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
