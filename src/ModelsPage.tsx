@@ -6,9 +6,11 @@ import type { AiModelBoard, AiModelCard, MachineSpec } from "./types";
 export function ModelsPage({
   hidden,
   onChanged,
+  onOpenGuide,
 }: {
   hidden?: boolean;
   onChanged?: () => void;
+  onOpenGuide?: () => void;
 }) {
   const { t } = useI18n();
   const [board, setBoard] = useState<AiModelBoard | null>(null);
@@ -85,6 +87,13 @@ export function ModelsPage({
           )}
           <p className={board.ollama_ok ? "ok-msg" : "settings-error"}>{localizeBackend(board.ollama_message)}</p>
           {!board.ollama_ok && <p className="meta">{t("models.needOllama")}</p>}
+          {!board.ollama_ok && onOpenGuide && (
+            <div className="guide-actions">
+              <button type="button" className="secondary" onClick={onOpenGuide}>
+                {t("models.openGuide")}
+              </button>
+            </div>
+          )}
         </article>
       )}
 

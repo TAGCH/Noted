@@ -9,11 +9,12 @@ import { ChatPage } from "./ChatPage";
 import { beginDrag, endDrag, readDrag } from "./dnd";
 import { ReaderPane, emptyPane, isPaneDirty, paneFromNote, type PaneState } from "./ReaderPane";
 import { ModelsPage } from "./ModelsPage";
+import { OllamaGuidePage } from "./OllamaGuidePage";
 import { SettingsPage } from "./SettingsPage";
 import { LanguageSwitch, localizeBackend, roleName, useI18n } from "./i18n";
 import { Sash, clamp, useStoredBool, useStoredNumber } from "./splitter";
 
-type AppView = "library" | "chat" | "models" | "settings";
+type AppView = "library" | "chat" | "models" | "ollama" | "settings";
 
 function splitList(raw: string): string[] {
   return raw
@@ -134,7 +135,7 @@ export default function App() {
   }, [darkTheme]);
 
   useEffect(() => {
-    if (view === "chat" && !allowChat) setView("library");
+    if ((view === "chat" || view === "models" || view === "ollama") && !allowChat) setView("library");
   }, [view, allowChat]);
 
   useEffect(() => {
@@ -859,7 +860,7 @@ export default function App() {
 
   function goView(next: AppView) {
     if (next === view) return;
-    if ((next === "chat" || next === "models") && !allowChat) return;
+    if ((next === "chat" || next === "models" || next === "ollama") && !allowChat) return;
     if (next === "library") {
       setView("library");
       return;
@@ -877,7 +878,7 @@ export default function App() {
   }
 
   return (
-    <div className={`app${view === "chat" ? " chat-mode" : ""}${view === "settings" || view === "models" ? " settings-mode" : ""}`}>
+    <div className={`app${view === "chat" ? " chat-mode" : ""}${view === "settings" || view === "models" || view === "ollama" ? " settings-mode" : ""}`}>
       <header className="topbar">
         <div className="brand">
           Support<span>KB</span>
@@ -906,6 +907,15 @@ export default function App() {
               onClick={() => goView("models")}
             >
               {t("nav.models")}
+            </button>
+          )}
+          {allowChat && (
+            <button
+              type="button"
+              className={view === "ollama" ? "tab on" : "tab"}
+              onClick={() => goView("ollama")}
+            >
+              {t("nav.ollama")}
             </button>
           )}
           <button
@@ -938,7 +948,13 @@ export default function App() {
           />
         ) : (
           <div className="chat-top-hint">
-            {view === "chat" ? t("hint.chat") : view === "models" ? t("hint.models") : t("hint.settings")}
+            {view === "chat"
+              ? t("hint.chat")
+              : view === "models"
+                ? t("hint.models")
+                : view === "ollama"
+                  ? t("hint.ollama")
+                  : t("hint.settings")}
           </div>
         )}
         <div className="topbar-end">
@@ -1131,6 +1147,7 @@ export default function App() {
         ollama={lib.ollama}
         allowOcr={allowOcr}
         onOpenNote={(path) => openNoteFromChat(path).catch((e) => setError(String(e)))}
+        onOpenOllamaGuide={() => goView("ollama")}
       />
       {allowChat && (
         <ModelsPage
@@ -1138,6 +1155,16 @@ export default function App() {
           onChanged={() => {
             refresh().catch((e) => setError(String(e)));
           }}
+          onOpenGuide={() => goView("ollama")}
+        />
+      )}
+      {allowChat && (
+        <OllamaGuidePage
+          hidden={view !== "ollama"}
+          reachable={lib.ollama.reachable}
+          message={lib.ollama.message}
+          onRecheck={() => refresh()}
+          onOpenModels={() => goView("models")}
         />
       )}
       <SettingsPage

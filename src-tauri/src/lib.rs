@@ -707,6 +707,44 @@ async fn pull_ai_model(id: String) -> Result<String, String> {
     ai_models::pull_model(&id).await
 }
 
+#[cfg(windows)]
+mod win_chrome {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            attr: u32,
+            value: *const std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    /// Match the always-dark app chrome (`#0b1220`) on the native Windows caption.
+    pub fn tint_titlebar(window: &tauri::WebviewWindow) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let hwnd = hwnd.0 as *mut std::ffi::c_void;
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_TEXT_COLOR: u32 = 36;
+        // COLORREF is 0x00BBGGRR — app topbar / sidebar `#0b1220`
+        const CAPTION: u32 = 0x0020_120B;
+        const TEXT: u32 = 0x00FF_FFFF;
+        set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        set(hwnd, DWMWA_CAPTION_COLOR, CAPTION);
+        set(hwnd, DWMWA_TEXT_COLOR, TEXT);
+        set(hwnd, DWMWA_BORDER_COLOR, CAPTION);
+    }
+
+    fn set(hwnd: *mut std::ffi::c_void, attr: u32, value: u32) {
+        unsafe {
+            DwmSetWindowAttribute(hwnd, attr, (&value as *const u32).cast(), 4);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -769,6 +807,11 @@ pub fn run() {
         ])
         .setup(|app| {
             let _ = app.path().app_config_dir();
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_theme(Some(tauri::Theme::Dark));
+                #[cfg(windows)]
+                win_chrome::tint_titlebar(&window);
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
