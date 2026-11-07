@@ -2,6 +2,7 @@ import { useEffect, useState, type MouseEvent } from "react";
 import type { Components } from "react-markdown";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "./api";
+import { translate } from "./i18n";
 
 export function markdownImage(notePath: string | null | undefined): Components["img"] {
   return function MarkdownImg({ src, alt }) {
@@ -76,7 +77,7 @@ function VaultImg({
   }, [notePath, src]);
 
   if (!url) {
-    return <span className="meta">[{alt || "รูป"}]</span>;
+    return <span className="meta">[{alt || translate("imageMissing")}]</span>;
   }
   return <img src={url} alt={alt ?? ""} />;
 }

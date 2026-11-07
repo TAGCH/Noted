@@ -1,5 +1,6 @@
 import { DragEvent, useCallback, useEffect, useRef, useState } from "react";
 import { recognizeImageText, type OcrLang } from "./ocr";
+import { useI18n } from "./i18n";
 
 export function OcrDialog({
   insertLabel,
@@ -19,6 +20,7 @@ export function OcrDialog({
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const [lang, setLang] = useState<OcrLang>("auto");
+  const { t } = useI18n();
 
   useEffect(() => {
     return () => {
@@ -28,7 +30,7 @@ export function OcrDialog({
 
   const takeFile = useCallback((next: File) => {
     if (!next.type.startsWith("image/")) {
-      setError("เลือกได้เฉพาะไฟล์รูป");
+      setError(t("ocr.onlyImage"));
       return;
     }
     setError(null);
@@ -75,20 +77,14 @@ export function OcrDialog({
       );
       if (!result.text) {
         setText("");
-        setError("อ่านข้อความจากรูปไม่เจอ ลองครอบเฉพาะส่วนที่มีตัวอักษร หรือเลือกภาษาให้ตรง");
+        setError(t("ocr.none"));
       } else {
         setText(result.text);
         const conf = Math.round(result.confidence);
-        setStatus(
-          `อ่านเสร็จแล้ว · ความมั่นใจประมาณ ${conf}% — รูปไม่ได้ถูกบันทึกลงคลัง${
-            conf < 70 ? " · ถ้าเพี้ยน ให้ครอบรูปให้แคบลงหรือเปลี่ยนภาษา" : ""
-          }`,
-        );
+        setStatus(`${t("ocr.done", { conf })}${conf < 70 ? t("ocr.low") : ""}`);
       }
     } catch (err) {
-      setError(
-        `อ่านไม่สำเร็จ: ${String(err)} — ครั้งแรกต้องโหลดไฟล์ภาษา (ใช้อินเทอร์เน็ต) ไม่ต้องติดตั้งโมเดล AI เพิ่ม`,
-      );
+      setError(t("ocr.fail", { error: String(err) }));
     } finally {
       setBusy(false);
     }
@@ -106,18 +102,15 @@ export function OcrDialog({
         onDragLeave={() => setOver(false)}
         onDrop={onDrop}
       >
-        <h2>อ่านข้อความจากรูป</h2>
-        <p className="meta">
-          วาง screenshot, ลากรูปมาวาง หรือเลือกไฟล์ — อ่านในเครื่อง ไม่บันทึกรูป
-          ครอบเฉพาะข้อความจะแม่นกว่าทั้งจอ
-        </p>
+        <h2>{t("ocr")}</h2>
+        <p className="meta">{t("ocr.lead")}</p>
         <label className="field ocr-lang">
-          ภาษาในรูป
+          {t("ocr.lang")}
           <select value={lang} onChange={(e) => setLang(e.target.value as OcrLang)} disabled={busy}>
-            <option value="auto">เดาให้อัตโนมัติ</option>
-            <option value="tha+eng">ไทย + อังกฤษ</option>
-            <option value="eng">อังกฤษอย่างเดียว (error log / คำสั่ง)</option>
-            <option value="tha">ไทยอย่างเดียว</option>
+            <option value="auto">{t("ocr.auto")}</option>
+            <option value="tha+eng">{t("ocr.both")}</option>
+            <option value="eng">{t("ocr.eng")}</option>
+            <option value="tha">{t("ocr.tha")}</option>
           </select>
         </label>
         <input
@@ -133,20 +126,20 @@ export function OcrDialog({
         />
         <div className={`ocr-drop${over ? " over" : ""}`}>
           {preview ? (
-            <img src={preview} alt="รูปที่จะอ่าน" />
+            <img src={preview} alt={t("ocr.previewAlt")} />
           ) : (
-            <p>ลากรูปมาวางที่นี่ หรือ Cmd+V / Ctrl+V</p>
+            <p>{t("ocr.drop")}</p>
           )}
         </div>
         <div className="ocr-actions">
           <button type="button" className="secondary" onClick={() => fileRef.current?.click()} disabled={busy}>
-            เลือกไฟล์
+            {t("ocr.choose")}
           </button>
           <button type="button" onClick={() => void runOcr()} disabled={!file || busy}>
-            {busy ? "กำลังอ่าน…" : "อ่านข้อความ"}
+            {busy ? t("ocr.reading") : t("ocr.read")}
           </button>
           <button type="button" className="secondary" onClick={onClose}>
-            ปิด
+            {t("close")}
           </button>
         </div>
         {status && <p className="meta">{status}</p>}
@@ -154,7 +147,7 @@ export function OcrDialog({
         {text && (
           <>
             <label className="field">
-              ข้อความที่ได้
+              {t("ocr.result")}
               <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} />
             </label>
             <button

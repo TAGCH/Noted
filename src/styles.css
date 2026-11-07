@@ -82,6 +82,53 @@ body { background: var(--bg); color: var(--ink); }
 .topbar .chat-top-hint { color: #94a3b8; }
 .topbar .autosave-toggle { color: #cbd5e1; }
 .topbar .autosave-toggle.on { color: #6ee7b7; }
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  gap: 2px;
+}
+.lang-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.lang-switch button.on {
+  background: var(--accent);
+  color: #fff;
+}
+.topbar .lang-switch {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+}
+.topbar .lang-switch button { color: #cbd5e1; }
+.topbar .lang-switch button.on {
+  background: #fff;
+  color: #1d4ed8;
+}
+.landing { position: relative; }
+.landing-lang {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  z-index: 2;
+}
+.auth-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
 .topbar .user-chip {
   background: rgba(255, 255, 255, 0.06);
   color: #f8fafc;
@@ -520,6 +567,41 @@ body.col-resizing * {
 .modal-bg.stacked {
   z-index: 40;
 }
+.export-formats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+.export-format {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--ink);
+}
+.export-format span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.export-format small {
+  color: var(--muted);
+  padding-left: 24px;
+}
+.export-format.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.export-format input {
+  accent-color: var(--accent);
+}
+
 .modal {
   width: min(480px, calc(100% - 32px));
   background: var(--panel);
@@ -891,6 +973,78 @@ body.col-resizing * {
 .user-dropdown .ghost {
   color: var(--ink);
   text-align: left;
+}
+
+.ctx-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 220px;
+  max-width: 320px;
+  max-height: min(70vh, 480px);
+  overflow: auto;
+  padding: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: ctx-in 0.08s ease-out;
+}
+.ctx-label {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+.ctx-item,
+button.ctx-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 14px;
+}
+.ctx-item:hover,
+.ctx-item.active,
+button.ctx-item:hover,
+button.ctx-item.active {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.ctx-item.danger,
+button.ctx-item.danger {
+  color: var(--danger);
+  background: transparent;
+}
+.ctx-item.danger:hover,
+.ctx-item.danger.active,
+button.ctx-item.danger:hover,
+button.ctx-item.danger.active {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.ctx-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+@keyframes ctx-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ctx-menu { animation: none; }
 }
 
 .landing {

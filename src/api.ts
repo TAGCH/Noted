@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getLang } from "./i18n";
 import type {
   AskResult,
   AttachedImage,
@@ -13,6 +14,8 @@ import type {
   SaveNoteInput,
   SearchHit,
   TrashItem,
+  ExportNoteResult,
+  NoteExportFormat,
   TransferResult,
 } from "./types";
 
@@ -78,9 +81,19 @@ export const api = {
   listLoginAccounts: () => invoke<LoginDirectory>("list_login_accounts"),
   setPasswordRequired: (token: string, required: boolean) =>
     invoke<boolean>("set_password_required", { token, required }),
-  exportContent: (token: string) => invoke<TransferResult>("export_content", { token }),
-  exportProfile: (token: string) => invoke<TransferResult>("export_profile", { token }),
-  importTransfer: (token: string) => invoke<TransferResult>("import_transfer", { token }),
+  exportNote: (input: {
+    path: string;
+    format: NoteExportFormat;
+    title: string;
+    category: string;
+    tags: string[];
+    related: string[];
+    updated: string;
+    body: string;
+  }) => invoke<ExportNoteResult>("export_note", { input: { ...input, lang: getLang() } }),
+  exportContent: (token: string) => invoke<TransferResult>("export_content", { token, lang: getLang() }),
+  exportProfile: (token: string) => invoke<TransferResult>("export_profile", { token, lang: getLang() }),
+  importTransfer: (token: string) => invoke<TransferResult>("import_transfer", { token, lang: getLang() }),
   logout: (token: string) => invoke<void>("logout", { token }),
   listUsers: (token: string) => invoke<AuthUser[]>("list_users", { token }),
   createUser: (

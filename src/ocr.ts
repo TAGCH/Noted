@@ -1,17 +1,9 @@
 import { createWorker } from "tesseract.js";
+import { ocrStatusLabel, translate } from "./i18n";
 
 export type OcrLang = "auto" | "tha+eng" | "eng" | "tha";
 
 type ProgressFn = (label: string, progress: number) => void;
-
-const STATUS: Record<string, string> = {
-  "loading tesseract core": "กำลังโหลดตัวอ่านอักษร…",
-  "initializing tesseract": "กำลังเตรียม OCR…",
-  "loading language traineddata": "กำลังโหลดโมเดลภาษาชุดแม่นยำ (ครั้งแรกใช้เน็ต)…",
-  "loaded language traineddata": "โหลดภาษาแล้ว",
-  "initializing api": "กำลังเริ่มอ่าน…",
-  "recognizing text": "กำลังอ่านข้อความจากรูป…",
-};
 
 const workers = new Map<string, ReturnType<typeof createWorker>>();
 let lastLogger: ProgressFn | null = null;
@@ -24,7 +16,7 @@ function getWorker(langs: string) {
       gzip: true,
       cacheMethod: localStorage.getItem("supportkb-ocr-best") === "1" ? "write" : "refresh",
       logger: (m) => {
-        const label = STATUS[m.status] ?? m.status;
+        const label = ocrStatusLabel(m.status);
         lastLogger?.(label, m.progress ?? 0);
       },
     })
@@ -47,11 +39,11 @@ export async function recognizeImageText(
   langs: OcrLang = "auto",
 ): Promise<{ text: string; confidence: number }> {
   lastLogger = onProgress ?? null;
-  onProgress?.("กำลังปรับความคมของรูป…", 0.05);
+  onProgress?.(translate("ocr.prepare"), 0.05);
   try {
     const prepared = await preprocessForOcr(image);
     const chosen = langs === "auto" ? await pickLangs(prepared, onProgress) : langs;
-    onProgress?.("กำลังอ่านข้อความจากรูป…", 0.35);
+    onProgress?.(translate("ocr.readingText"), 0.35);
     const result = await readBest(prepared, chosen, onProgress);
     return { text: tidy(result.text), confidence: result.confidence };
   } finally {
@@ -60,7 +52,7 @@ export async function recognizeImageText(
 }
 
 async function pickLangs(image: HTMLCanvasElement, onProgress?: ProgressFn): Promise<string> {
-  onProgress?.("กำลังเดาภาษาในรูป…", 0.2);
+  onProgress?.(translate("ocr.guess"), 0.2);
   const mixed = await readOnce(image, "tha+eng", "6");
   const thai = countThai(mixed.text);
   const latin = countLatin(mixed.text);
@@ -77,7 +69,7 @@ async function pickLangs(image: HTMLCanvasElement, onProgress?: ProgressFn): Pro
 async function readBest(image: HTMLCanvasElement, langs: string, onProgress?: ProgressFn) {
   const first = await readOnce(image, langs, "6");
   if (first.confidence >= 86 && first.text.trim().length > 0) return first;
-  onProgress?.("กำลังอ่านอีกรอบเพื่อความแม่น…", 0.7);
+  onProgress?.(translate("ocr.again"), 0.7);
   const second = await readOnce(image, langs, "4");
   return better(first, second);
 }
@@ -120,7 +112,7 @@ async function preprocessForOcr(blob: Blob): Promise<HTMLCanvasElement> {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) throw new Error("ไม่สามารถเตรียมรูปสำหรับ OCR ได้");
+  if (!ctx) throw new Error(translate("ocr.canvas"));
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.filter = "grayscale(1) contrast(1.35) saturate(0)";

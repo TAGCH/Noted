@@ -1,5 +1,6 @@
-import { DragEvent, useState } from "react";
+import { DragEvent, MouseEvent, useState } from "react";
 import type { CatNode } from "./categoryTree";
+import { useI18n } from "./i18n";
 import { beginDrag, endDrag, isInvalidCategoryDrop, readDrag } from "./dnd";
 
 export function FolderTree({
@@ -13,6 +14,7 @@ export function FolderTree({
   onDropNote,
   onDropCategory,
   onEnsureOpen,
+  onContextMenu,
   depth = 0,
 }: {
   nodes: CatNode[];
@@ -25,6 +27,7 @@ export function FolderTree({
   onDropNote: (notePath: string, category: string) => void;
   onDropCategory: (from: string, newParent: string) => void;
   onEnsureOpen: (path: string) => void;
+  onContextMenu: (node: CatNode, open: boolean, event: MouseEvent) => void;
   depth?: number;
 }) {
   return (
@@ -43,6 +46,7 @@ export function FolderTree({
           onDropNote={onDropNote}
           onDropCategory={onDropCategory}
           onEnsureOpen={onEnsureOpen}
+          onContextMenu={onContextMenu}
         />
       ))}
     </>
@@ -61,6 +65,7 @@ function FolderRow({
   onDropNote,
   onDropCategory,
   onEnsureOpen,
+  onContextMenu,
 }: {
   node: CatNode;
   selected: string;
@@ -73,11 +78,13 @@ function FolderRow({
   onDropNote: (notePath: string, category: string) => void;
   onDropCategory: (from: string, newParent: string) => void;
   onEnsureOpen: (path: string) => void;
+  onContextMenu: (node: CatNode, open: boolean, event: MouseEvent) => void;
 }) {
   const open = expanded[node.path] ?? depth < 1;
   const hasKids = node.children.length > 0;
   const isStarred = starred.has(node.path);
   const [dropOver, setDropOver] = useState(false);
+  const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
 
   function allowDrop(e: DragEvent) {
@@ -127,12 +134,17 @@ function FolderRow({
             onDropCategory(data.path, node.path);
           }
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onContextMenu(node, open, e);
+        }}
       >
         <button
           type="button"
           className="chevron"
           draggable={false}
-          aria-label={open ? "พับ" : "ขยาย"}
+          aria-label={open ? t("fold") : t("unfold")}
           onClick={(e) => {
             e.stopPropagation();
             if (hasKids) onToggle(node.path);
@@ -140,7 +152,7 @@ function FolderRow({
         >
           {hasKids ? (open ? "▾" : "▸") : "·"}
         </button>
-        <span className="drag-grip" title="ลากเพื่อย้ายหมวด" aria-hidden>
+        <span className="drag-grip" title={t("dragCat")} aria-hidden>
           ⋮⋮
         </span>
         <div
@@ -165,7 +177,7 @@ function FolderRow({
           type="button"
           className={`star-btn ${isStarred ? "on" : ""}`}
           draggable={false}
-          title={isStarred ? "เอาดาวออก" : "ติดดาว"}
+          title={isStarred ? t("unstar") : t("star")}
           onClick={(e) => {
             e.stopPropagation();
             onStar(node.path);
@@ -186,6 +198,7 @@ function FolderRow({
           onDropNote={onDropNote}
           onDropCategory={onDropCategory}
           onEnsureOpen={onEnsureOpen}
+          onContextMenu={onContextMenu}
           depth={depth + 1}
         />
       )}

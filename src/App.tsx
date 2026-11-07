@@ -1,13 +1,15 @@
-import { ClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ClipboardEvent, MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { useAuth } from "./authContext";
-import type { LibraryState, NoteSummary, SearchHit, TrashItem } from "./types";
-import { buildCategoryTree, inCategory } from "./categoryTree";
+import type { LibraryState, Note, NoteExportFormat, NoteSummary, SearchHit, TrashItem } from "./types";
+import { buildCategoryTree, inCategory, type CatNode } from "./categoryTree";
+import { ContextMenu, type ContextItem } from "./ContextMenu";
 import { FolderTree } from "./FolderTree";
 import { ChatPage } from "./ChatPage";
 import { beginDrag, endDrag, readDrag } from "./dnd";
 import { ReaderPane, emptyPane, isPaneDirty, paneFromNote, type PaneState } from "./ReaderPane";
 import { SettingsPage } from "./SettingsPage";
+import { LanguageSwitch, localizeBackend, roleName, useI18n } from "./i18n";
 import { Sash, clamp, useStoredBool, useStoredNumber } from "./splitter";
 
 type AppView = "library" | "chat" | "settings";
@@ -19,17 +21,23 @@ function splitList(raw: string): string[] {
     .filter(Boolean);
 }
 
-function sortNotes(notes: NoteSummary[], starred: Set<string>): NoteSummary[] {
+function sortNotes(notes: NoteSummary[], starred: Set<string>, locale: string): NoteSummary[] {
   return [...notes].sort((a, b) => {
     const as = starred.has(a.path) ? 0 : 1;
     const bs = starred.has(b.path) ? 0 : 1;
     if (as !== bs) return as - bs;
-    return a.title.localeCompare(b.title, "th");
+    return a.title.localeCompare(b.title, locale);
   });
 }
 
 function lastSeg(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+function remapPath(path: string, from: string, to: string): string {
+  if (path === from) return to;
+  if (from && path.startsWith(`${from}/`)) return `${to}${path.slice(from.length)}`;
+  return path;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -46,6 +54,7 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export default function App() {
+  const { t, lang } = useI18n();
   const { user, isAdmin, hasExt, logout } = useAuth();
   const allowChat = hasExt("chat-ai");
   const allowOcr = hasExt("ocr");
@@ -64,8 +73,10 @@ export default function App() {
   const [view, setView] = useState<AppView>("library");
   const [menuOpen, setMenuOpen] = useState(false);
   const [savingPane, setSavingPane] = useState<0 | 1 | null>(null);
-  const [showNew, setShowNew] = useState(false);
-  const [showCat, setShowCat] = useState(false);
+  const [newPostCategory, setNewPostCategory] = useState<string | null>(null);
+  const [catParent, setCatParent] = useState<string | null>(null);
+  const [ctx, setCtx] = useState<{ x: number; y: number; items: ContextItem[] } | null>(null);
+  const closeCtx = useCallback(() => setCtx(null), []);
   const bodyRef0 = useRef<HTMLTextAreaElement>(null);
   const bodyRef1 = useRef<HTMLTextAreaElement>(null);
   const [sidebarW, setSidebarW] = useStoredNumber("skb-sidebar-w", 260, 180, 480);
@@ -83,6 +94,7 @@ export default function App() {
   const [showTrash, setShowTrash] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [rootDropOver, setRootDropOver] = useState(false);
+  const [exportNote, setExportNote] = useState<Note | null>(null);
   const [prompt, setPrompt] = useState<{
     title: string;
     label: string;
@@ -219,7 +231,7 @@ export default function App() {
       return;
     }
     setUnsaved({
-      titles: dirty.map((id) => panesRef.current[id].draft?.title || "โพสต์ที่ยังไม่มีชื่อ"),
+      titles: dirty.map((id) => panesRef.current[id].draft?.title || t("untitled")),
       saveIds: dirty,
       proceed,
     });
@@ -240,21 +252,20 @@ export default function App() {
     setActivePane(id);
   }
 
-  async function openNote(path: string) {
-    const id = activePane;
-    if (panesRef.current[id].path === path) {
-      setActivePane(id);
+  async function openNote(path: string, paneId: 0 | 1 = activePane) {
+    if (panesRef.current[paneId].path === path) {
+      setActivePane(paneId);
       return;
     }
-    await requestLeave([id], () => loadInto(id, path));
+    await requestLeave([paneId], () => loadInto(paneId, path));
   }
 
-  async function openToSide(path: string) {
+  async function openToSide(path: string, from: 0 | 1 = activePane) {
     if (!allowSplit) {
-      await openNote(path);
+      await openNote(path, from);
       return;
     }
-    const other: 0 | 1 = activePane === 0 ? 1 : 0;
+    const other: 0 | 1 = from === 0 ? 1 : 0;
     if (panesRef.current[other].path === path) {
       setSplit(true);
       setActivePane(other);
@@ -297,8 +308,8 @@ export default function App() {
   }
 
   const folderTree = useMemo(
-    () => buildCategoryTree(lib?.categories ?? [], lib?.starred_categories ?? []),
-    [lib]
+    () => buildCategoryTree(lib?.categories ?? [], lib?.starred_categories ?? [], lang),
+    [lib, lang]
   );
   const starredNotes = useMemo(() => new Set(lib?.starred_notes ?? []), [lib]);
   const starredCats = useMemo(() => new Set(lib?.starred_categories ?? []), [lib]);
@@ -315,12 +326,12 @@ export default function App() {
         updated: "",
         snippet: h.snippet,
       }));
-      return sortNotes(mapped, starredNotes);
+      return sortNotes(mapped, starredNotes, lang);
     }
     const list =
       category === "all" ? lib.notes : lib.notes.filter((n) => inCategory(n.category, category));
-    return sortNotes(list, starredNotes);
-  }, [lib, category, hits, starredNotes]);
+    return sortNotes(list, starredNotes, lang);
+  }, [lib, category, hits, starredNotes, lang]);
 
   useEffect(() => {
     if (category === "all") return;
@@ -410,38 +421,50 @@ export default function App() {
     }
   }
 
-  async function removeNote(id: 0 | 1) {
-    const pane = panes[id];
-    if (!pane.note) return;
-    const target = pane.note;
+  function removeNotePath(path: string, title: string) {
     setConfirm({
-      title: "ย้ายโพสต์ไปถังขยะ",
-      message: `ย้าย “${target.title}” ไปถังขยะ กู้คืนได้ภายใน 7 วัน`,
+      title: t("trash.moveNoteTitle"),
+      message: t("trash.moveNote", { title }),
       action: async () => {
-        await api.deleteNote(target.path);
-        clearPath(target.path);
+        await api.deleteNote(path);
+        clearPath(path);
         await refresh();
       },
     });
   }
 
-  async function removeCategory() {
-    if (category === "all") return;
-    const target = category;
+  function removeNote(id: 0 | 1) {
+    const pane = panesRef.current[id];
+    if (!pane.note) return;
+    removeNotePath(pane.note.path, pane.note.title);
+  }
+
+  function removeCategoryPath(target: string) {
     const n = lib?.notes.filter((noteItem) => inCategory(noteItem.category, target)).length ?? 0;
     setConfirm({
-      title: "ย้ายหมวดไปถังขยะ",
-      message: `ย้ายหมวด “${target}” รวมโฟลเดอร์ย่อย บทความ ${n} เรื่อง และรูปในโฟลเดอร์นี้ไปถังขยะ กู้คืนได้ภายใน 7 วัน`,
+      title: t("trash.moveCatTitle"),
+      message: t("trash.moveCat", { name: target, count: n }),
       action: async () => {
         await api.deleteCategory(target);
-        if (panes[0].note && inCategory(panes[0].note.category, target)) {
-          patchPane(0, emptyPane());
-        }
-        if (panes[1].note && inCategory(panes[1].note.category, target)) {
-          patchPane(1, emptyPane());
-        }
-        const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "all";
-        setCategory(parent);
+        setPanes((prev) => {
+          const next: [PaneState, PaneState] = [prev[0], prev[1]];
+          let changed = false;
+          for (const id of [0, 1] as const) {
+            const cat = prev[id].note?.category;
+            if (cat && inCategory(cat, target)) {
+              next[id] = emptyPane();
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        setCategory((cur) => {
+          if (cur === "all") return cur;
+          if (cur === target || cur.startsWith(`${target}/`)) {
+            return target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "all";
+          }
+          return cur;
+        });
         setSearch("");
         setHits(null);
         await refresh();
@@ -460,7 +483,7 @@ export default function App() {
 
   function categoryMoveOptions(from: string) {
     const blocked = `${from}/`;
-    const opts = [{ value: "", label: "รากคลัง (ชั้นบนสุด)" }];
+    const opts = [{ value: "", label: t("rootVault") }];
     for (const c of lib?.categories ?? []) {
       if (c.name === from || c.name.startsWith(blocked)) continue;
       opts.push({ value: c.name, label: c.name });
@@ -468,77 +491,141 @@ export default function App() {
     return opts;
   }
 
-  function askRenameCategory() {
-    if (category === "all") return;
+  function followCategory(from: string, to: string) {
+    setCategory((cur) => {
+      if (cur === "all") return cur;
+      if (cur === from || cur.startsWith(`${from}/`)) return remapPath(cur, from, to);
+      return cur;
+    });
+    setPanes((prev) => {
+      let changed = false;
+      const next: [PaneState, PaneState] = [prev[0], prev[1]];
+      for (const id of [0, 1] as const) {
+        const pane = prev[id];
+        if (!pane.path || (pane.path !== from && !pane.path.startsWith(`${from}/`))) continue;
+        changed = true;
+        const path = remapPath(pane.path, from, to);
+        const nextCategory = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : pane.note?.category ?? "";
+        next[id] = {
+          ...pane,
+          path,
+          note: pane.note ? { ...pane.note, path, category: nextCategory } : null,
+          draft: pane.draft ? { ...pane.draft, path, category: nextCategory } : null,
+        };
+      }
+      return changed ? next : prev;
+    });
+  }
+
+  function askRenameCategoryPath(target: string) {
     setPrompt({
-      title: "เปลี่ยนชื่อหมวด",
-      label: "ชื่อใหม่",
-      value: lastSeg(category),
-      submitLabel: "บันทึกชื่อ",
+      title: t("renameCat"),
+      label: t("newName"),
+      value: lastSeg(target),
+      submitLabel: t("saveName"),
       onSubmit: async (name) => {
-        const next = await api.renameCategory(category, name);
-        setCategory(next);
+        const next = await api.renameCategory(target, name);
+        followCategory(target, next);
         await refresh();
       },
     });
   }
 
-  function askMoveCategory() {
-    if (category === "all") return;
+  function askMoveCategoryPath(target: string) {
+    const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
     setPrompt({
-      title: "ย้ายหมวด",
-      label: "ย้ายไปอยู่ภายใต้",
-      value: "",
-      options: categoryMoveOptions(category),
-      submitLabel: "ย้าย",
-      onSubmit: async (parent) => {
-        const next = await api.moveCategory(category, parent);
-        setCategory(next);
+      title: t("moveCat"),
+      label: t("moveUnder"),
+      value: parent,
+      options: categoryMoveOptions(target),
+      submitLabel: t("move"),
+      onSubmit: async (nextParent) => {
+        const next = await api.moveCategory(target, nextParent);
+        followCategory(target, next);
+        await refresh();
+      },
+    });
+  }
+
+  function adoptNote(oldPath: string, saved: Note) {
+    setPanes((prev) => {
+      let changed = false;
+      const next: [PaneState, PaneState] = [prev[0], prev[1]];
+      for (const id of [0, 1] as const) {
+        if (prev[id].path !== oldPath) continue;
+        changed = true;
+        const pane = prev[id];
+        if (pane.draft && isPaneDirty(pane)) {
+          next[id] = {
+            ...pane,
+            path: saved.path,
+            note: saved,
+            draft: {
+              ...pane.draft,
+              path: saved.path,
+              slug: saved.slug,
+              title: saved.title,
+              category: saved.category,
+            },
+          };
+        } else {
+          next[id] = { ...paneFromNote(saved), editing: pane.editing };
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
+
+  function askRenameNotePath(path: string, title: string) {
+    setPrompt({
+      title: t("renamePost"),
+      label: t("newName"),
+      value: title,
+      submitLabel: t("saveName"),
+      onSubmit: async (nextTitle) => {
+        const saved = await api.renameNote(path, nextTitle);
+        adoptNote(path, saved);
         await refresh();
       },
     });
   }
 
   function askRenameNote(id: 0 | 1) {
-    const pane = panes[id];
+    const pane = panesRef.current[id];
     if (!pane.note) return;
+    askRenameNotePath(pane.note.path, pane.note.title);
+  }
+
+  function askMoveNotePath(path: string, fromCategory: string) {
+    if (!lib) return;
     setPrompt({
-      title: "เปลี่ยนชื่อโพสต์",
-      label: "ชื่อใหม่",
-      value: pane.note.title,
-      submitLabel: "บันทึกชื่อ",
-      onSubmit: async (title) => {
-        const saved = await api.renameNote(pane.note!.path, title);
+      title: t("movePost"),
+      label: t("moveToCat"),
+      value: fromCategory,
+      options: lib.categories.map((c) => ({ value: c.name, label: c.name })),
+      submitLabel: t("move"),
+      onSubmit: async (cat) => {
+        const saved = await api.moveNote(path, cat);
+        adoptNote(path, saved);
+        setCategory(saved.category);
+        setSearch("");
+        setHits(null);
         await refresh();
-        await loadInto(id, saved.path);
       },
     });
   }
 
   function askMoveNote(id: 0 | 1) {
-    const pane = panes[id];
-    if (!pane.note || !lib) return;
-    setPrompt({
-      title: "ย้ายโพสต์",
-      label: "ย้ายไปหมวด",
-      value: pane.note.category,
-      options: lib.categories.map((c) => ({ value: c.name, label: c.name })),
-      submitLabel: "ย้าย",
-      onSubmit: async (cat) => {
-        const saved = await api.moveNote(pane.note!.path, cat);
-        setCategory(saved.category);
-        await refresh();
-        await loadInto(id, saved.path);
-      },
-    });
+    const pane = panesRef.current[id];
+    if (!pane.note) return;
+    askMoveNotePath(pane.note.path, pane.note.category);
   }
 
   async function dropNote(notePath: string, destCategory: string) {
     try {
       const saved = await api.moveNote(notePath, destCategory);
+      adoptNote(notePath, saved);
       await refresh();
-      if (panes[0].path === notePath) await loadInto(0, saved.path);
-      if (panes[1].path === notePath) await loadInto(1, saved.path);
     } catch (e) {
       setError(String(e));
     }
@@ -547,13 +634,204 @@ export default function App() {
   async function dropCategory(from: string, newParent: string) {
     try {
       const next = await api.moveCategory(from, newParent);
-      if (category === from || (typeof category === "string" && category.startsWith(`${from}/`))) {
-        setCategory(next);
-      }
+      followCategory(from, next);
       await refresh();
     } catch (e) {
       setError(String(e));
     }
+  }
+
+  function blankParent(): string {
+    if (hits || category === "all") return "";
+    return category;
+  }
+
+  function beginNewPost(cat?: string) {
+    const chosen = cat ?? (category === "all" ? lib?.categories[0]?.name ?? "general" : category);
+    void requestLeave([activePane], () => setNewPostCategory(chosen));
+  }
+
+  function beginNewCategory(parent: string) {
+    setCatParent(parent);
+  }
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setError(t("copyFail"));
+    }
+  }
+
+  async function editNote(path: string, prefer?: 0 | 1) {
+    const panesNow = panesRef.current;
+    const holding = ([0, 1] as const).find((id) => panesNow[id].path === path);
+    const target: 0 | 1 =
+      prefer !== undefined && panesNow[prefer].path === path
+        ? prefer
+        : holding !== undefined
+          ? holding
+          : (prefer ?? activePane);
+    if (panesNow[target].path === path) {
+      setActivePane(target);
+      const pane = panesNow[target];
+      if (!pane.editing && pane.note) {
+        patchPane(target, {
+          editing: true,
+          tagsText: pane.note.tags.join(", "),
+          relatedText: pane.note.related.join(", "),
+        });
+      }
+      return;
+    }
+    await requestLeave([target], async () => {
+      const note = await api.getNote(path);
+      setPanes((prev) => {
+        const next: [PaneState, PaneState] = [prev[0], prev[1]];
+        next[target] = { ...paneFromNote(note), editing: true };
+        return next;
+      });
+      setActivePane(target);
+    });
+  }
+
+  function toggleNoteStar(path: string) {
+    api.toggleStarNote(path).then(() => refresh()).catch((e) => setError(String(e)));
+  }
+
+  function toggleCategoryStar(path: string) {
+    api.toggleStarCategory(path).then(() => refresh()).catch((e) => setError(String(e)));
+  }
+
+  function openMenu(event: ReactMouseEvent, items: ContextItem[]) {
+    event.preventDefault();
+    event.stopPropagation();
+    setCtx({ x: event.clientX, y: event.clientY, items });
+  }
+
+  function placeItems(parent: string): ContextItem[] {
+    const inCat = parent.length > 0;
+    const items: ContextItem[] = [
+      { kind: "label", label: inCat ? parent : t("allLibrary") },
+      {
+        kind: "item",
+        label: inCat ? t("newPostHere") : t("newPost"),
+        onSelect: () => beginNewPost(inCat ? parent : undefined),
+      },
+      {
+        kind: "item",
+        label: inCat ? t("newSubcat") : t("newCat"),
+        onSelect: () => beginNewCategory(parent),
+      },
+    ];
+    if (search.trim() || hits) {
+      items.push(
+        { kind: "sep" },
+        {
+          kind: "item",
+          label: t("clearSearch"),
+          onSelect: () => {
+            setSearch("");
+            setHits(null);
+          },
+        },
+      );
+    }
+    return items;
+  }
+
+  function openPlaceMenu(event: ReactMouseEvent, parent: string) {
+    openMenu(event, placeItems(parent));
+  }
+
+  function openCategoryMenu(node: CatNode, open: boolean, event: ReactMouseEvent) {
+    setCategory(node.path);
+    setSearch("");
+    setHits(null);
+    const items: ContextItem[] = [
+      { kind: "label", label: node.path },
+      { kind: "item", label: t("newPostHere"), onSelect: () => beginNewPost(node.path) },
+      { kind: "item", label: t("newSubcat"), onSelect: () => beginNewCategory(node.path) },
+      { kind: "sep" },
+      { kind: "item", label: t("rename"), onSelect: () => askRenameCategoryPath(node.path) },
+      { kind: "item", label: t("moveCat"), onSelect: () => askMoveCategoryPath(node.path) },
+      {
+        kind: "item",
+        label: starredCats.has(node.path) ? t("unstar") : t("star"),
+        onSelect: () => toggleCategoryStar(node.path),
+      },
+    ];
+    if (node.children.length > 0) {
+      items.push({
+        kind: "item",
+        label: open ? t("collapseCat") : t("expandCat"),
+        onSelect: () => setExpanded((prev) => ({ ...prev, [node.path]: !open })),
+      });
+    }
+    items.push(
+      { kind: "sep" },
+      { kind: "item", label: t("copyPath"), onSelect: () => void copyText(node.path) },
+      { kind: "sep" },
+      { kind: "item", label: t("deleteCat"), danger: true, onSelect: () => removeCategoryPath(node.path) },
+    );
+    openMenu(event, items);
+  }
+
+  function askExport(path: string, paneId?: 0 | 1) {
+    const panesNow = panesRef.current;
+    const holding =
+      paneId !== undefined && panesNow[paneId].path === path
+        ? panesNow[paneId]
+        : panesNow.find((pane) => pane.path === path && pane.draft);
+    if (holding?.draft && holding.path === path) {
+      setExportNote({
+        ...holding.draft,
+        tags: holding.editing ? splitList(holding.tagsText) : holding.draft.tags,
+        related: holding.editing ? splitList(holding.relatedText) : holding.draft.related,
+      });
+      return;
+    }
+    api.getNote(path).then(setExportNote).catch((e) => setError(String(e)));
+  }
+
+  function openNoteMenu(event: ReactMouseEvent, note: NoteSummary, fromPane?: 0 | 1) {
+    const items: ContextItem[] = [
+      { kind: "label", label: note.title },
+      {
+        kind: "item",
+        label: t("open"),
+        onSelect: () => openNote(note.path, fromPane).catch((e) => setError(String(e))),
+      },
+    ];
+    if (allowSplit) {
+      items.push({
+        kind: "item",
+        label: t("openSide"),
+        onSelect: () => openToSide(note.path, fromPane).catch((e) => setError(String(e))),
+      });
+    }
+    items.push(
+      {
+        kind: "item",
+        label: t("edit"),
+        onSelect: () => editNote(note.path, fromPane).catch((e) => setError(String(e))),
+      },
+      { kind: "sep" },
+      { kind: "item", label: t("rename"), onSelect: () => askRenameNotePath(note.path, note.title) },
+      { kind: "item", label: t("moveOther"), onSelect: () => askMoveNotePath(note.path, note.category) },
+      {
+        kind: "item",
+        label: starredNotes.has(note.path) ? t("unstar") : t("star"),
+        onSelect: () => toggleNoteStar(note.path),
+      },
+      { kind: "sep" },
+      { kind: "item", label: t("copyTitle"), onSelect: () => void copyText(note.title) },
+      { kind: "item", label: t("copyPath"), onSelect: () => void copyText(note.path) },
+      { kind: "item", label: t("exportMenu"), onSelect: () => askExport(note.path, fromPane) },
+      { kind: "sep" },
+      { kind: "item", label: t("delete"), danger: true, onSelect: () => removeNotePath(note.path, note.title) },
+    );
+    openMenu(event, items);
   }
 
   function startSplit(from: 0 | 1) {
@@ -589,7 +867,8 @@ export default function App() {
   if (!lib) {
     return (
       <div className="empty" style={{ padding: 40 }}>
-        {error ? `โหลดไม่สำเร็จ: ${error}` : "กำลังเปิดคลังความรู้…"}
+        <LanguageSwitch />
+        {error ? t("loadFail", { error: localizeBackend(error) }) : t("loadingLib")}
       </div>
     );
   }
@@ -606,7 +885,7 @@ export default function App() {
             className={view === "library" ? "tab on" : "tab"}
             onClick={() => goView("library")}
           >
-            คลัง
+            {t("nav.library")}
           </button>
           {allowChat && (
             <button
@@ -614,7 +893,7 @@ export default function App() {
               className={view === "chat" ? "tab on" : "tab"}
               onClick={() => goView("chat")}
             >
-              แชท AI
+              {t("nav.chat")}
             </button>
           )}
           <button
@@ -622,7 +901,7 @@ export default function App() {
             className={view === "settings" ? "tab on" : "tab"}
             onClick={() => goView("settings")}
           >
-            ตั้งค่า
+            {t("nav.settings")}
           </button>
         </div>
         {allowAutosave && (
@@ -638,7 +917,7 @@ export default function App() {
         {view === "library" ? (
           <input
             className="search"
-            placeholder="ค้นหาคู่มือ: keyword, โดเมน, error, แท็ก"
+            placeholder={t("search.placeholder")}
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
@@ -646,10 +925,11 @@ export default function App() {
             }}
           />
         ) : view === "chat" ? (
-          <div className="chat-top-hint">คุยกับคู่มือในเครื่อง · ไม่ส่งออกเน็ต</div>
+          <div className="chat-top-hint">{t("hint.chat")}</div>
         ) : (
-          <div className="chat-top-hint">บัญชีและส่วนขยายบนเครื่องนี้</div>
+          <div className="chat-top-hint">{t("hint.settings")}</div>
         )}
+        <LanguageSwitch />
         {user && (
           <div className="user-menu">
             <button
@@ -661,7 +941,7 @@ export default function App() {
               <span className="avatar">{initials(user.display_name)}</span>
               <span className="user-chip-text">
                 <strong>{user.display_name}</strong>
-                <small>{user.role === "admin" ? "ผู้ดูแลระบบ" : "เจ้าหน้าที่"}</small>
+                <small>{roleName(user.role)}</small>
               </span>
             </button>
             {menuOpen && (
@@ -674,7 +954,7 @@ export default function App() {
                     goView("settings");
                   }}
                 >
-                  ตั้งค่าบัญชี
+                  {t("accountSettings")}
                 </button>
                 <button
                   type="button"
@@ -684,7 +964,7 @@ export default function App() {
                     void logout();
                   }}
                 >
-                  ออกจากระบบ
+                  {t("logout")}
                 </button>
               </div>
             )}
@@ -693,15 +973,39 @@ export default function App() {
       </header>
 
       <div className="workspace" ref={workspaceRef}>
-      <aside className={`sidebar${view !== "library" ? " is-hidden" : ""}`} style={{ width: sidebarW, flexBasis: sidebarW }}>
-        <h2>หมวดหมู่</h2>
-        <p className="drag-hint">ลากหมวด (⋮⋮) ไปวางบนหมวดอื่น หรือลากโพสต์จากกลางมาวางที่หมวด</p>
+      <aside
+        className={`sidebar${view !== "library" ? " is-hidden" : ""}`}
+        style={{ width: sidebarW, flexBasis: sidebarW }}
+        onContextMenu={(e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest("button, .tree-row, a, input, textarea, select")) return;
+          openPlaceMenu(e, blankParent());
+        }}
+      >
+        <h2>{t("categories")}</h2>
+        <p className="drag-hint">{t("dragHint")}</p>
         <button
           className={`cat ${category === "all" && !hits ? "active" : ""} ${rootDropOver ? "drop-over" : ""}`}
           onClick={() => {
             setCategory("all");
             setSearch("");
             setHits(null);
+          }}
+          onContextMenu={(e) => {
+            setCategory("all");
+            setSearch("");
+            setHits(null);
+            openMenu(e, [
+              { kind: "label", label: t("all") },
+              { kind: "item", label: t("newPost"), onSelect: () => beginNewPost() },
+              { kind: "item", label: t("newCat"), onSelect: () => beginNewCategory("") },
+              { kind: "sep" },
+              {
+                kind: "item",
+                label: lib.trash_count ? t("trashOpenCount", { count: lib.trash_count }) : t("trashOpen"),
+                onSelect: () => openTrash().catch((err) => setError(String(err))),
+              },
+            ]);
           }}
           onDragEnter={(e) => {
             const item = readDrag(e);
@@ -726,7 +1030,7 @@ export default function App() {
             if (data?.type === "category") dropCategory(data.path, "");
           }}
         >
-          ทั้งหมด <small>{lib.notes.length}</small>
+          {t("all")} <small>{lib.notes.length}</small>
         </button>
         <FolderTree
           nodes={folderTree}
@@ -747,27 +1051,26 @@ export default function App() {
           }}
           onDropNote={(notePath, dest) => dropNote(notePath, dest)}
           onDropCategory={(from, parent) => dropCategory(from, parent)}
+          onContextMenu={openCategoryMenu}
         />
         <div className="side-actions">
           <div className="side-group">
-            <span className="side-label">สร้าง</span>
-            <button className="secondary" onClick={() => {
-              void requestLeave([activePane], () => setShowNew(true));
-            }}>
-              เขียนโพสต์ใหม่
+            <span className="side-label">{t("side.create")}</span>
+            <button className="secondary" onClick={() => beginNewPost()}>
+              {t("newPost")}
             </button>
-            <button className="secondary" onClick={() => setShowCat(true)}>
-              {category === "all" ? "เพิ่มหมวด" : "เพิ่มหมวดย่อย"}
+            <button className="secondary" onClick={() => beginNewCategory(category === "all" ? "" : category)}>
+              {category === "all" ? t("newCat") : t("newSubcat")}
             </button>
           </div>
           {category !== "all" && (
             <div className="side-group">
-              <span className="side-label">หมวดนี้</span>
-              <button className="secondary" onClick={askRenameCategory}>
-                เปลี่ยนชื่อหมวด
+              <span className="side-label">{t("side.this")}</span>
+              <button className="secondary" onClick={() => askRenameCategoryPath(category)}>
+                {t("renameCatBtn")}
               </button>
-              <button className="secondary" onClick={askMoveCategory}>
-                ย้ายหมวด
+              <button className="secondary" onClick={() => askMoveCategoryPath(category)}>
+                {t("moveCatBtn")}
               </button>
               <button
                 className="secondary"
@@ -775,40 +1078,40 @@ export default function App() {
                   api.toggleStarCategory(category).then(() => refresh()).catch((e) => setError(String(e)));
                 }}
               >
-                {starredCats.has(category) ? "เอาดาวหมวดออก" : "ติดดาวหมวด"}
+                {starredCats.has(category) ? t("unstarCat") : t("starCat")}
               </button>
-              <button className="danger" onClick={() => removeCategory().catch((e) => setError(String(e)))}>
-                ลบหมวดนี้
+              <button className="danger" onClick={() => removeCategoryPath(category)}>
+                {t("deleteThisCat")}
               </button>
             </div>
           )}
           <div className="side-group">
-            <span className="side-label">ระบบ</span>
+            <span className="side-label">{t("side.system")}</span>
             <button className="ghost" onClick={() => openTrash().catch((e) => setError(String(e)))}>
-              ถังขยะ{lib.trash_count ? ` (${lib.trash_count})` : ""}
+              {t("trash")}{lib.trash_count ? ` (${lib.trash_count})` : ""}
             </button>
             {isAdmin && (
               <button className="ghost" onClick={() => api.pickVault().then(refresh)}>
-                เลือกโฟลเดอร์คลัง
+                {t("pickVault")}
               </button>
             )}
             {allowSeed && (
               <button className="ghost" onClick={() => api.seedExamples().then(refresh)}>
-                ใส่ตัวอย่างคู่มือ
+                {t("seed")}
               </button>
             )}
           </div>
         </div>
-        <div className={`status ${lib.ollama.reachable ? "ok" : "bad"}`}>{lib.ollama.message}</div>
+        <div className={`status ${lib.ollama.reachable ? "ok" : "bad"}`}>{localizeBackend(lib.ollama.message)}</div>
         {lib.ollama.chat_model && (
-          <div className="status">โมเดลคุย: {lib.ollama.chat_model}</div>
+          <div className="status">{t("chatModel", { model: lib.ollama.chat_model })}</div>
         )}
         <div className="vault">{lib.vault_path}</div>
       </aside>
 
       {view === "library" && (
       <Sash
-        label="ขยายแถบหมวดหมู่"
+        label={t("sash.cats")}
         onDrag={(x) => {
           const left = workspaceRef.current?.getBoundingClientRect().left ?? 0;
           setSidebarW(clamp(x - left, 180, 480));
@@ -831,16 +1134,21 @@ export default function App() {
       <section
         className={`list-col${view !== "library" ? " is-hidden" : ""}`}
         style={{ width: listW, flexBasis: listW }}
+        onContextMenu={(e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest(".note-card, button, a, input, textarea, select")) return;
+          openPlaceMenu(e, blankParent());
+        }}
       >
         <h2>
-          {hits ? `ผลค้นหา (${hits.length})` : category === "all" ? "บทความ" : category}
+          {hits ? t("searchResults", { count: hits.length }) : category === "all" ? t("posts") : category}
         </h2>
         <p className="list-hint">
           {allowSplit
-            ? "คลิกเปิดที่จอที่เลือก · ปุ่ม ⊞ หรือคลิกกลางเมาส์เปิดอีกจอ"
-            : "คลิกเปิดบทความทางขวา"}
+            ? t("listHintSplit")
+            : t("listHint")}
         </p>
-        {visibleNotes.length === 0 && <div className="empty">ยังไม่มีบทความในมุมนี้</div>}
+        {visibleNotes.length === 0 && <div className="empty">{t("emptyList")}</div>}
         {visibleNotes.map((n) => (
           <div
             key={n.path}
@@ -848,8 +1156,9 @@ export default function App() {
             draggable
             onDragStart={(e) => beginDrag({ type: "note", path: n.path }, e)}
             onDragEnd={() => endDrag()}
+            onContextMenu={(e) => openNoteMenu(e, n)}
           >
-            <span className="drag-grip light" title="ลากไปวางที่หมวดซ้ายเพื่อย้าย" aria-hidden>
+            <span className="drag-grip light" title={t("dragMove")} aria-hidden>
               ⋮⋮
             </span>
             <div
@@ -891,7 +1200,7 @@ export default function App() {
               type="button"
               className="split-side-btn"
               draggable={false}
-              title="เปิดด้านข้าง (จอสอง)"
+              title={t("openBeside")}
               onClick={(e) => {
                 e.stopPropagation();
                 openToSide(n.path).catch((err) => setError(String(err)));
@@ -902,9 +1211,22 @@ export default function App() {
             )}
             <button
               type="button"
+              className="split-side-btn"
+              draggable={false}
+              title={t("export")}
+              aria-label={t("exportNamed", { title: n.title })}
+              onClick={(e) => {
+                e.stopPropagation();
+                askExport(n.path);
+              }}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
               className={`star-btn light ${starredNotes.has(n.path) ? "on" : ""}`}
               draggable={false}
-              title={starredNotes.has(n.path) ? "เอาดาวออก" : "ติดดาวให้อยู่บนสุด"}
+              title={starredNotes.has(n.path) ? t("unstar") : t("starTop")}
               onClick={(e) => {
                 e.stopPropagation();
                 api.toggleStarNote(n.path).then(() => refresh()).catch((err) => setError(String(err)));
@@ -918,7 +1240,7 @@ export default function App() {
 
       {view === "library" && (
         <Sash
-          label="ขยายแถบรายการบทความ"
+          label={t("sash.list")}
           onDrag={(x) => {
             const box = workspaceRef.current?.getBoundingClientRect();
             if (!box) return;
@@ -961,7 +1283,10 @@ export default function App() {
               api.toggleStarNote(panes[0].path).then(() => refresh()).catch((e) => setError(String(e)));
             }
           }}
-          onDelete={() => removeNote(0).catch((e) => setError(String(e)))}
+          onDelete={() => removeNote(0)}
+          onExport={() => {
+            if (panes[0].path) askExport(panes[0].path, 0);
+          }}
           onOpenPath={(path) => openNote(path).catch((e) => setError(String(e)))}
           onSplit={() => startSplit(0)}
           onClose={() => closePane(0)}
@@ -970,12 +1295,17 @@ export default function App() {
           allowOcr={allowOcr}
           allowSplit={allowSplit}
           allowChat={allowChat}
+          onSurfaceMenu={(e) => {
+            const note = panes[0].note;
+            if (note) openNoteMenu(e, note, 0);
+            else openPlaceMenu(e, blankParent());
+          }}
         />
         </div>
         {split && (
           <>
             <Sash
-              label="ปรับขนาดจอซ้าย-ขวา"
+              label={t("sash.split")}
               onDrag={(x) => {
                 const box = editorsRef.current?.getBoundingClientRect();
                 if (!box || box.width < 1) return;
@@ -1016,7 +1346,10 @@ export default function App() {
                   api.toggleStarNote(panes[1].path).then(() => refresh()).catch((e) => setError(String(e)));
                 }
               }}
-              onDelete={() => removeNote(1).catch((e) => setError(String(e)))}
+              onDelete={() => removeNote(1)}
+              onExport={() => {
+                if (panes[1].path) askExport(panes[1].path, 1);
+              }}
               onOpenPath={(path) => {
                 void requestLeave([1], () => {
                   setActivePane(1);
@@ -1030,6 +1363,11 @@ export default function App() {
               allowOcr={allowOcr}
               allowSplit={allowSplit}
               allowChat={allowChat}
+              onSurfaceMenu={(e) => {
+                const note = panes[1].note;
+                if (note) openNoteMenu(e, note, 1);
+                else openPlaceMenu(e, blankParent());
+              }}
             />
             </div>
           </>
@@ -1037,11 +1375,11 @@ export default function App() {
       </div>
       </div>
 
-      {showNew && (
+      {newPostCategory !== null && (
         <NewPostDialog
           categories={lib.categories.map((c) => c.name)}
-          defaultCategory={category === "all" ? lib.categories[0]?.name ?? "general" : category}
-          onClose={() => setShowNew(false)}
+          defaultCategory={newPostCategory}
+          onClose={() => setNewPostCategory(null)}
           onCreate={async (title, cat) => {
             const body = await api.supportTemplate();
             const saved = await api.saveNote({
@@ -1052,30 +1390,51 @@ export default function App() {
               body,
             });
             await refresh();
+            setSearch("");
+            setHits(null);
+            setCategory(saved.category);
             setPanes((prev) => {
               const next: [PaneState, PaneState] = [prev[0], prev[1]];
               next[activePane] = { ...paneFromNote(saved), editing: true };
               return next;
             });
-            setShowNew(false);
+            setNewPostCategory(null);
           }}
         />
       )}
-      {showCat && (
+      {catParent !== null && (
         <CategoryDialog
-          parentPath={category === "all" ? "" : category}
-          onClose={() => setShowCat(false)}
+          parentPath={catParent}
+          onClose={() => setCatParent(null)}
           onCreate={async (name) => {
+            const parent = catParent;
             const typed = name.trim().replace(/\\/g, "/");
-            const full =
-              typed.includes("/") || category === "all" ? typed : `${category}/${typed}`;
+            const full = typed.includes("/") || !parent ? typed : `${parent}/${typed}`;
             const created = await api.createCategory(full);
             await refresh();
             setSearch("");
             setHits(null);
             setCategory(created);
-            setShowCat(false);
+            setCatParent(null);
           }}
+        />
+      )}
+      {exportNote && (
+        <ExportDialog
+          note={exportNote}
+          onClose={() => setExportNote(null)}
+          onExport={(format) =>
+            api.exportNote({
+              path: exportNote.path,
+              format,
+              title: exportNote.title,
+              category: exportNote.category,
+              tags: exportNote.tags,
+              related: exportNote.related,
+              updated: exportNote.updated,
+              body: exportNote.body,
+            })
+          }
         />
       )}
       {prompt && (
@@ -1099,15 +1458,54 @@ export default function App() {
       {showTrash && (
         <div className="modal-bg" onClick={() => setShowTrash(false)}>
           <div className="modal trash-modal" onClick={(e) => e.stopPropagation()}>
-            <h2>ถังขยะ</h2>
-            <p className="meta">รายการอยู่ในนี้ 7 วัน แล้วจะถูกลบถาวร — กู้คืนหรือเคลียร์ได้เอง</p>
-            {trashItems.length === 0 && <div className="empty">ถังขยะว่าง</div>}
+            <h2>{t("trash")}</h2>
+            <p className="meta">{t("trash.lead")}</p>
+            {trashItems.length === 0 && <div className="empty">{t("trash.empty")}</div>}
             {trashItems.map((item) => (
-              <div key={item.id} className="trash-row">
+              <div
+                key={item.id}
+                className="trash-row"
+                onContextMenu={(e) =>
+                  openMenu(e, [
+                    { kind: "label", label: item.title },
+                    {
+                      kind: "item",
+                      label: t("restore"),
+                      onSelect: () => {
+                        void (async () => {
+                          try {
+                            await api.restoreTrash(item.id);
+                            setTrashItems(await api.listTrash());
+                            await refresh();
+                          } catch (err) {
+                            setError(String(err));
+                          }
+                        })();
+                      },
+                    },
+                    {
+                      kind: "item",
+                      label: t("purge"),
+                      danger: true,
+                      onSelect: () =>
+                        setConfirm({
+                          title: t("purge"),
+                          message: t("purgeMsg", { title: item.title }),
+                          confirmLabel: t("purge"),
+                          action: async () => {
+                            await api.purgeTrashItem(item.id);
+                            setTrashItems(await api.listTrash());
+                            await refresh();
+                          },
+                        }),
+                    },
+                  ])
+                }
+              >
                 <div>
-                  <strong>{item.kind === "category" ? "หมวด" : "โพสต์"}: {item.title}</strong>
+                  <strong>{item.kind === "category" ? t("kind.category") : t("kind.post")}: {item.title}</strong>
                   <div className="meta">{item.original_path}</div>
-                  <div className="meta">หมดอายุ {item.expires_at.slice(0, 16).replace("T", " ")}</div>
+                  <div className="meta">{t("expires", { when: item.expires_at.slice(0, 16).replace("T", " ") })}</div>
                 </div>
                 <div className="toolbar">
                   <button
@@ -1122,15 +1520,15 @@ export default function App() {
                       }
                     }}
                   >
-                    กู้คืน
+                    {t("restore")}
                   </button>
                   <button
                     className="danger"
                     onClick={() =>
                       setConfirm({
-                        title: "ลบถาวร",
-                        message: `ลบ “${item.title}” ออกจากถังขยะถาวร ย้อนกลับไม่ได้`,
-                        confirmLabel: "ลบถาวร",
+                        title: t("purge"),
+                        message: t("purgeMsg", { title: item.title }),
+                        confirmLabel: t("purge"),
                         action: async () => {
                           await api.purgeTrashItem(item.id);
                           setTrashItems(await api.listTrash());
@@ -1139,7 +1537,7 @@ export default function App() {
                       })
                     }
                   >
-                    ลบถาวร
+                    {t("purge")}
                   </button>
                 </div>
               </div>
@@ -1150,9 +1548,9 @@ export default function App() {
                   className="danger"
                   onClick={() =>
                     setConfirm({
-                      title: "เคลียร์ถังขยะ",
-                      message: "ลบทุกรายการในถังขยะถาวร ย้อนกลับไม่ได้",
-                      confirmLabel: "เคลียร์ถังขยะ",
+                      title: t("clearTrash"),
+                      message: t("clearTrashMsg"),
+                      confirmLabel: t("clearTrash"),
                       action: async () => {
                         await api.emptyTrash();
                         setTrashItems([]);
@@ -1161,11 +1559,11 @@ export default function App() {
                     })
                   }
                 >
-                  เคลียร์ถังขยะ
+                  {t("clearTrash")}
                 </button>
               )}
               <button className="secondary" onClick={() => setShowTrash(false)}>
-                ปิด
+                {t("close")}
               </button>
             </div>
           </div>
@@ -1174,13 +1572,15 @@ export default function App() {
       {unsaved && (
         <div className="modal-bg stacked" onClick={() => setUnsaved(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>บันทึกก่อนเปลี่ยนหน้า?</h2>
+            <h2>{t("unsaved.title")}</h2>
             <p className="meta" style={{ lineHeight: 1.6 }}>
-              มีการแก้ไขที่ยังไม่ได้บันทึก
+              {t("unsaved.lead")}
               {unsaved.titles.length === 1
-                ? ` ใน “${unsaved.titles[0]}”`
-                : `: ${unsaved.titles.map((t) => `“${t}”`).join(" และ ")}`}
-              {effectiveAutoSave ? "" : " ต้องการบันทึกก่อนไปหน้าอื่นหรือไม่?"}
+                ? t("unsaved.one", { title: unsaved.titles[0] })
+                : t("unsaved.many", {
+                    titles: unsaved.titles.map((title) => `“${title}”`).join(t("unsaved.and")),
+                  })}
+              {effectiveAutoSave ? "" : t("unsaved.ask")}
             </p>
             <div className="toolbar">
               <button
@@ -1198,7 +1598,7 @@ export default function App() {
                   }
                 }}
               >
-                บันทึก
+                {t("save")}
               </button>
               <button
                 type="button"
@@ -1213,10 +1613,10 @@ export default function App() {
                   }
                 }}
               >
-                ไม่บันทึก
+                {t("dontSave")}
               </button>
               <button type="button" className="secondary" onClick={() => setUnsaved(null)}>
-                ยกเลิก
+                {t("cancel")}
               </button>
             </div>
           </div>
@@ -1240,15 +1640,16 @@ export default function App() {
                   }
                 }}
               >
-                {confirm.confirmLabel || "ยืนยัน ย้ายไปถังขยะ"}
+                {confirm.confirmLabel || t("confirmTrash")}
               </button>
               <button className="secondary" onClick={() => setConfirm(null)}>
-                ยกเลิก
+                {t("cancel")}
               </button>
             </div>
           </div>
         </div>
       )}
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onClose={closeCtx} />}
     </div>
   );
 }
@@ -1258,6 +1659,88 @@ function initials(name: string) {
   if (parts.length === 0) return "?";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+}
+
+function ExportDialog({
+  note,
+  onClose,
+  onExport,
+}: {
+  note: Note;
+  onClose: () => void;
+  onExport: (format: NoteExportFormat) => Promise<{ cancelled: boolean; message: string }>;
+}) {
+  const [format, setFormat] = useState<NoteExportFormat>("md");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
+  const formats: { id: NoteExportFormat; label: string; hint: string }[] = [
+    { id: "md", label: t("export.md"), hint: t("export.mdHint") },
+    { id: "html", label: t("export.html"), hint: t("export.htmlHint") },
+    { id: "doc", label: t("export.doc"), hint: t("export.docHint") },
+  ];
+  return (
+    <div className="modal-bg" onClick={busy ? undefined : onClose}>
+      <form
+        className="modal"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (done) {
+            onClose();
+            return;
+          }
+          setBusy(true);
+          setError(null);
+          try {
+            const result = await onExport(format);
+            if (result.cancelled) onClose();
+            else setDone(true);
+          } catch (err) {
+            setError(localizeBackend(String(err)));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <h2>{t("export.title")}</h2>
+        <p className="meta">{note.title}</p>
+        {done ? (
+          <p>{t("export.done", { title: note.title, ext: format })}</p>
+        ) : (
+          <div className="export-formats" role="radiogroup" aria-label={t("export.kind")}>
+            {formats.map((item) => (
+              <label key={item.id} className={`export-format${format === item.id ? " on" : ""}`}>
+                <span>
+                  <input
+                    type="radio"
+                    name="export-format"
+                    value={item.id}
+                    checked={format === item.id}
+                    onChange={() => setFormat(item.id)}
+                  />
+                  {item.label}
+                </span>
+                <small>{item.hint}</small>
+              </label>
+            ))}
+          </div>
+        )}
+        {error && <p style={{ color: "var(--danger)" }}>{localizeBackend(error)}</p>}
+        <div className="toolbar">
+          <button type="submit" disabled={busy}>
+            {done ? t("close") : busy ? t("export.busy") : t("export.pick")}
+          </button>
+          {!done && (
+            <button type="button" className="secondary" onClick={onClose} disabled={busy}>
+              {t("cancel")}
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
 }
 
 function PromptDialog({
@@ -1279,6 +1762,7 @@ function PromptDialog({
 }) {
   const [draft, setDraft] = useState(value);
   const [busy, setBusy] = useState(false);
+  const { t } = useI18n();
   return (
     <div className="modal-bg" onClick={onClose}>
       <form
@@ -1312,10 +1796,10 @@ function PromptDialog({
         </label>
         <div className="toolbar">
           <button type="submit" disabled={busy}>
-            {submitLabel || "ตกลง"}
+            {submitLabel || t("ok")}
           </button>
           <button type="button" className="secondary" onClick={onClose}>
-            ยกเลิก
+            {t("cancel")}
           </button>
         </div>
       </form>
@@ -1337,6 +1821,7 @@ function NewPostDialog({
   const [title, setTitle] = useState("");
   const [cat, setCat] = useState(defaultCategory);
   const [busy, setBusy] = useState(false);
+  const { t } = useI18n();
   return (
     <div className="modal-bg" onClick={onClose}>
       <form
@@ -1350,13 +1835,13 @@ function NewPostDialog({
           setBusy(false);
         }}
       >
-        <h2>เขียนโพสต์ใหม่</h2>
+        <h2>{t("newPost")}</h2>
         <label className="field">
-          หัวข้อเคส
+          {t("caseTitle")}
           <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
         </label>
         <label className="field">
-          หมวด (ซ้อนได้ เช่น Case/Invoice)
+          {t("categoryField")}
           <input list="new-cats" value={cat} onChange={(e) => setCat(e.target.value)} />
           <datalist id="new-cats">
             {categories.map((c) => (
@@ -1366,10 +1851,10 @@ function NewPostDialog({
         </label>
         <div className="toolbar">
           <button type="submit" disabled={busy}>
-            สร้างจากเทมเพลต Support
+            {t("createTemplate")}
           </button>
           <button type="button" className="secondary" onClick={onClose}>
-            ยกเลิก
+            {t("cancel")}
           </button>
         </div>
       </form>
@@ -1387,6 +1872,7 @@ function CategoryDialog({
   onCreate: (name: string) => Promise<void>;
 }) {
   const [name, setName] = useState("");
+  const { t } = useI18n();
   return (
     <div className="modal-bg" onClick={onClose}>
       <form
@@ -1398,17 +1884,15 @@ function CategoryDialog({
           await onCreate(name.trim());
         }}
       >
-        <h2>{parentPath ? "เพิ่มหมวดย่อย" : "เพิ่มหมวดหมู่"}</h2>
+        <h2>{parentPath ? t("subcatTitle") : t("catTitle")}</h2>
         <label className="field">
-          {parentPath
-            ? `ชื่อหมวดย่อยภายใต้ ${parentPath} เช่น Invoice หรือพิมพ์ทั้งเส้นทาง Case/Invoice`
-            : "ชื่อหมวด เช่น Case หรือ Case/Invoice"}
+          {parentPath ? t("subcatName", { parent: parentPath }) : t("catName")}
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
         </label>
         <div className="toolbar">
-          <button type="submit">สร้าง</button>
+          <button type="submit">{t("create")}</button>
           <button type="button" className="secondary" onClick={onClose}>
-            ยกเลิก
+            {t("cancel")}
           </button>
         </div>
       </form>

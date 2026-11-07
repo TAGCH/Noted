@@ -13,6 +13,7 @@ import {
 } from "./chatAttach";
 import { OcrDialog } from "./OcrDialog";
 import type { ChatTurn, NoteSummary, OllamaStatus } from "./types";
+import { localizeBackend, useI18n } from "./i18n";
 
 type BubbleAttach = {
   name: string;
@@ -53,6 +54,7 @@ export function ChatPage({
   const fileRef = useRef<HTMLInputElement>(null);
   const pendingRef = useRef<PendingAttach[]>([]);
   pendingRef.current = pending;
+  const { t } = useI18n();
 
   useEffect(() => {
     if (hidden) return;
@@ -107,7 +109,7 @@ export function ChatPage({
       const nextUser: Bubble = {
         role: "user",
         content,
-        display: text || (attachments.length ? "ถามจากไฟล์แนบ" : ""),
+        display: text || (attachments.length ? t("chat.askAttach") : ""),
         attachments: shown,
       };
       const history: ChatTurn[] = [...messages, nextUser].map((m) => ({
@@ -119,10 +121,10 @@ export function ChatPage({
       setMessages((prev) => [...prev, nextUser]);
       const result = await api.chatCase(history);
       const meta = [
-        attachments.length ? `แนบ ${attachments.length} ไฟล์ (ไม่บันทึกลงคลัง)` : null,
-        result.used_embeddings ? "ค้นด้วย embedding" : "ค้นด้วยข้อความ",
-        result.ollama_ok ? null : "Ollama ยังไม่พร้อม",
-        result.related.length ? `${result.related.length} บทความ` : "ยังไม่เจอในคลัง",
+        attachments.length ? t("chat.attached", { count: attachments.length }) : null,
+        result.used_embeddings ? t("chat.embed") : t("chat.text"),
+        result.ollama_ok ? null : t("chat.ollamaDown"),
+        result.related.length ? t("chat.relatedCount", { count: result.related.length }) : t("chat.none"),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -130,7 +132,7 @@ export function ChatPage({
         ...prev,
         {
           role: "assistant",
-          content: result.answer || "(ไม่มีข้อความตอบกลับ)",
+          content: result.answer || t("chat.emptyAnswer"),
           related: result.related,
           meta,
         },
@@ -141,7 +143,7 @@ export function ChatPage({
         ...prev,
         {
           role: "assistant",
-          content: `ส่งไม่สำเร็จ: ${String(err)}`,
+          content: t("chat.sendFail", { error: localizeBackend(String(err)) }),
         },
       ]);
     } finally {
@@ -189,10 +191,9 @@ export function ChatPage({
     >
       <div className="chat-head">
         <div>
-          <h2>แชทกับคลังความรู้</h2>
+          <h2>{t("chat.title")}</h2>
           <p>
-            คุยต่อเนื่องได้ แนบรูปหรือไฟล์ข้อความเพื่อถามได้ (ไม่บันทึกลงคลัง){" "}
-            {ollama.chat_model ? `· ${ollama.chat_model}` : "· ยังไม่มีโมเดลคุย"}
+            {t("chat.lead")} {ollama.chat_model ? `· ${ollama.chat_model}` : t("chat.noModel")}
           </p>
         </div>
         <button
@@ -211,20 +212,20 @@ export function ChatPage({
             setError(null);
           }}
         >
-          เริ่มแชทใหม่
+          {t("chat.new")}
         </button>
       </div>
 
       <div className={`chat-thread${over ? " drop-over" : ""}`}>
         {messages.length === 0 && (
           <div className="chat-empty">
-            <p>พิมพ์เคส หรือวาง screenshot / ลากไฟล์ log มาถามได้เลย</p>
-            <p className="meta">รูปจะถูกอ่านเป็นข้อความในเครื่อง ไม่เซฟลงคลัง และไม่ต้องใช้โมเดล vision</p>
+            <p>{t("chat.empty")}</p>
+            <p className="meta">{t("chat.emptyMeta")}</p>
           </div>
         )}
         {messages.map((m, i) => (
           <article key={i} className={`chat-bubble ${m.role}`}>
-            <div className="chat-role">{m.role === "user" ? "คุณ" : "AI"}</div>
+            <div className="chat-role">{m.role === "user" ? t("chat.you") : t("chat.ai")}</div>
             {m.attachments && m.attachments.length > 0 && (
               <div className="chat-attach-preview">
                 {m.attachments.map((a) =>
@@ -249,7 +250,7 @@ export function ChatPage({
               <div className="chat-related">
                 {m.related.map((r) => (
                   <button key={r.path} type="button" className="related-link" onClick={() => onOpenNote(r.path)}>
-                    เปิด: {r.title} ({r.category})
+                    {t("chat.open", { title: r.title, category: r.category })}
                   </button>
                 ))}
               </div>
@@ -259,13 +260,13 @@ export function ChatPage({
         ))}
         {busy && (
           <div className="chat-bubble assistant pending">
-            {status || "กำลังค้นคลังแล้วให้โมเดลตอบ…"}
+            {status || t("chat.pending")}
           </div>
         )}
         <div ref={bottomRef} />
       </div>
 
-      {error && <p className="chat-error">{error}</p>}
+      {error && <p className="chat-error">{localizeBackend(error)}</p>}
 
       <form className="chat-compose" onSubmit={(e) => void send(e)}>
         {pending.length > 0 && (
@@ -277,7 +278,7 @@ export function ChatPage({
                 ) : null}
                 <span>{item.name}</span>
                 <button type="button" className="ghost" onClick={() => removePending(item.id)} disabled={busy}>
-                  เอาออก
+                  {t("chat.remove")}
                 </button>
               </span>
             ))}
@@ -291,20 +292,20 @@ export function ChatPage({
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            placeholder="พิมพ์คำถาม หรือวางรูป/ไฟล์แล้ว Enter เพื่อส่ง · Shift+Enter ขึ้นบรรทัดใหม่"
+            placeholder={t("chat.placeholder")}
             disabled={busy}
           />
           <div className="chat-compose-actions">
             <button type="button" className="secondary" onClick={() => fileRef.current?.click()} disabled={busy}>
-              แนบไฟล์
+              {t("chat.attach")}
             </button>
             {allowOcr && (
               <button type="button" className="secondary" onClick={() => setOcrOpen(true)} disabled={busy}>
-                อ่านจากรูป
+                {t("chat.ocr")}
               </button>
             )}
             <button type="submit" disabled={busy || (!input.trim() && pending.length === 0)}>
-              {busy ? "กำลังตอบ…" : "ส่ง"}
+              {busy ? t("chat.sending") : t("chat.send")}
             </button>
           </div>
         </div>
@@ -322,7 +323,7 @@ export function ChatPage({
       </form>
       {ocrOpen && (
         <OcrDialog
-          insertLabel="แทรกในช่องพิมพ์"
+          insertLabel={t("chat.insert")}
           onInsert={(ocrText) => {
             setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${ocrText}` : ocrText));
             requestAnimationFrame(() => boxRef.current?.focus());

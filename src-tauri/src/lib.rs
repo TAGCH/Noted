@@ -1,5 +1,6 @@
 mod auth;
 mod db;
+mod export_note;
 mod models;
 mod note_parse;
 mod ollama;
@@ -9,6 +10,7 @@ mod trash;
 mod transfer;
 mod vault;
 
+use export_note::ExportNoteInput;
 use models::{
     AskResult, AttachImageBytes, AttachedImage, ChatTurn, LibraryState, Note, SaveNoteInput,
     SearchHit, TrashItem,
@@ -484,13 +486,64 @@ fn toggle_star_category(app: AppHandle, name: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn export_note(app: AppHandle, input: ExportNoteInput) -> Result<export_note::ExportNoteResult, String> {
+    let format = input.format.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext = match format.as_str() {
+        "md" | "markdown" => "md",
+        "html" | "htm" => "html",
+        "doc" | "word" => "doc",
+        _ => return Err("เลือกชนิดไฟล์เป็น .md .html หรือ .doc".into()),
+    };
+    let note = input.to_note();
+    if note.path.trim().is_empty() {
+        return Err("ไม่พบโพสต์ที่จะส่งออก".into());
+    }
+    if note.title.trim().is_empty() {
+        return Err("โพสต์นี้ยังไม่มีหัวข้อ".into());
+    }
+    let vault = vault::resolve_vault(&app)?;
+    let file_name = export_note::safe_download_name(&note.title, ext);
+    let english = input.lang.eq_ignore_ascii_case("en");
+    let dialog_title = match (ext, english) {
+        ("html", true) => "Export HTML",
+        ("html", false) => "ส่งออก HTML",
+        ("doc", true) => "Export Word",
+        ("doc", false) => "ส่งออก Word",
+        (_, true) => "Export Markdown",
+        _ => "ส่งออก Markdown",
+    };
+    let Some(path) = pick_save_path(app, dialog_title, &file_name, ext).await? else {
+        return Ok(export_note::ExportNoteResult {
+            cancelled: true,
+            message: String::new(),
+        });
+    };
+    let bytes = match ext {
+        "md" => {
+            let text = note_parse::serialize_note(&note);
+            export_note::copy_local_images(&vault, &note.path, &note.body, &path)?;
+            text.into_bytes()
+        }
+        "html" => export_note::to_html(&vault, &note, false).into_bytes(),
+        _ => export_note::to_html(&vault, &note, true).into_bytes(),
+    };
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(export_note::ExportNoteResult {
+        cancelled: false,
+        message: format!("ส่งออก “{}” เป็น .{ext} แล้ว", note.title),
+    })
+}
+
+#[tauri::command]
 async fn export_content(
     app: AppHandle,
     state: State<'_, auth::AuthState>,
     token: String,
+    lang: Option<String>,
 ) -> Result<transfer::TransferResult, String> {
     auth::require_admin_token(&app, &state, &token)?;
-    let Some(path) = pick_save_path(app.clone(), "ส่งออกเนื้อหา", "supportkb-content.zip", "zip").await? else {
+    let title = if is_english(lang.as_deref()) { "Export content" } else { "ส่งออกเนื้อหา" };
+    let Some(path) = pick_save_path(app.clone(), title, "supportkb-content.zip", "zip").await? else {
         return Ok(transfer::TransferResult::cancelled());
     };
     let count = transfer::write_content_zip(&app, &path)?;
@@ -508,9 +561,11 @@ async fn export_profile(
     app: AppHandle,
     state: State<'_, auth::AuthState>,
     token: String,
+    lang: Option<String>,
 ) -> Result<transfer::TransferResult, String> {
     auth::require_admin_token(&app, &state, &token)?;
-    let Some(path) = pick_save_path(app.clone(), "ส่งออกโปรไฟล์", "supportkb-profile.json", "json").await? else {
+    let title = if is_english(lang.as_deref()) { "Export profiles" } else { "ส่งออกโปรไฟล์" };
+    let Some(path) = pick_save_path(app.clone(), title, "supportkb-profile.json", "json").await? else {
         return Ok(transfer::TransferResult::cancelled());
     };
     let (json, count) = auth::profile_export_json(&app)?;
@@ -529,9 +584,15 @@ async fn import_transfer(
     app: AppHandle,
     state: State<'_, auth::AuthState>,
     token: String,
+    lang: Option<String>,
 ) -> Result<transfer::TransferResult, String> {
     auth::require_admin_token(&app, &state, &token)?;
-    let Some(path) = pick_open_path(app.clone()).await? else {
+    let title = if is_english(lang.as_deref()) {
+        "Import content or profiles"
+    } else {
+        "นำเข้าเนื้อหาหรือโปรไฟล์"
+    };
+    let Some(path) = pick_open_path(app.clone(), title).await? else {
         return Ok(transfer::TransferResult::cancelled());
     };
     transfer::import_any(&app, &state, &path, &token)
@@ -561,11 +622,16 @@ async fn pick_save_path(app: AppHandle, title: &str, file_name: &str, ext: &str)
     }
 }
 
-async fn pick_open_path(app: AppHandle) -> Result<Option<PathBuf>, String> {
+fn is_english(lang: Option<&str>) -> bool {
+    lang.is_some_and(|value| value.eq_ignore_ascii_case("en"))
+}
+
+async fn pick_open_path(app: AppHandle, title: &str) -> Result<Option<PathBuf>, String> {
+    let title = title.to_string();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("นำเข้าเนื้อหาหรือโปรไฟล์")
+            .set_title(&title)
             .add_filter("SupportKB", &["zip", "json"])
             .blocking_pick_file()
     })
@@ -630,6 +696,7 @@ pub fn run() {
             auth::set_user_disabled,
             auth::change_password,
             auth::set_user_extensions,
+            export_note,
             export_content,
             export_profile,
             import_transfer

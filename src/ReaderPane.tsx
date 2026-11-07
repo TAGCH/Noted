@@ -1,9 +1,10 @@
-import { ClipboardEvent, Ref, useState } from "react";
+import { ClipboardEvent, MouseEvent, Ref, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { OcrDialog } from "./OcrDialog";
 import type { LibraryState, Note } from "./types";
 import { markdownComponents } from "./VaultImg";
+import { localizeBackend, useI18n } from "./i18n";
 
 export type PaneState = {
   path: string | null;
@@ -78,6 +79,7 @@ export function ReaderPane({
   onMove,
   onStar,
   onDelete,
+  onExport,
   onOpenPath,
   onSplit,
   onClose,
@@ -86,6 +88,7 @@ export function ReaderPane({
   allowOcr = true,
   allowSplit = true,
   allowChat = true,
+  onSurfaceMenu,
 }: {
   pane: PaneState;
   paneId: number;
@@ -109,6 +112,7 @@ export function ReaderPane({
   onMove: () => void;
   onStar: () => void;
   onDelete: () => void;
+  onExport: () => void;
   onOpenPath: (path: string) => void;
   onSplit: () => void;
   onClose: () => void;
@@ -117,8 +121,10 @@ export function ReaderPane({
   allowOcr?: boolean;
   allowSplit?: boolean;
   allowChat?: boolean;
+  onSurfaceMenu?: (event: MouseEvent) => void;
 }) {
   const { note, draft, editing } = pane;
+  const { t } = useI18n();
   const [ocrOpen, setOcrOpen] = useState(false);
 
   function insertText(snippet: string) {
@@ -144,31 +150,37 @@ export function ReaderPane({
     <main
       className={`reader${focused ? " focused" : ""}`}
       onMouseDown={onFocus}
+      onContextMenu={(e) => {
+        if (!onSurfaceMenu) return;
+        const target = e.target as HTMLElement;
+        if (target.closest("input, textarea, select, a, button")) return;
+        onSurfaceMenu(e);
+      }}
     >
       <div className="pane-bar">
         <span className="pane-title" title={note?.path ?? ""}>
-          {note ? note.title : "ว่าง"}
+          {note ? note.title : t("pane.empty")}
         </span>
         <div className="pane-actions">
           {allowSplit && !split && (
             <button type="button" className="secondary" onClick={onSplit} disabled={!note}>
-              แยกจอ
+              {t("split")}
             </button>
           )}
           {split && (
             <button type="button" className="secondary" onClick={onClose}>
-              ปิดจอ
+              {t("closePane")}
             </button>
           )}
         </div>
       </div>
 
-      {focused && error && <p style={{ color: "var(--danger)" }}>{error}</p>}
+      {focused && error && <p style={{ color: "var(--danger)" }}>{localizeBackend(error)}</p>}
 
       {!note && (
         <div className="empty">
-          คลิกบทความทางซ้ายเพื่อเปิดที่จอนี้
-          {allowChat && !split ? " · หรือเปิดแท็บ แชท AI" : ""}
+          {t("reader.empty")}
+          {allowChat && !split ? t("reader.orChat") : ""}
         </div>
       )}
 
@@ -177,7 +189,7 @@ export function ReaderPane({
           <div className="toolbar">
             {allowChat && (
               <button className="secondary" onClick={onBackChat}>
-                กลับไปแชท
+                {t("backChat")}
               </button>
             )}
             <button
@@ -188,29 +200,32 @@ export function ReaderPane({
                 onEdit();
               }}
             >
-              แก้ไข
+              {t("edit")}
             </button>
             {allowOcr && (
               <button className="secondary" onClick={() => setOcrOpen(true)}>
-                อ่านข้อความจากรูป
+                {t("ocr")}
               </button>
             )}
             <button className="secondary" onClick={onRename}>
-              เปลี่ยนชื่อ
+              {t("rename")}
             </button>
             <button className="secondary" onClick={onMove}>
-              ย้ายโพสต์
+              {t("movePost")}
             </button>
             <button className="secondary" onClick={onStar}>
-              {starred.has(note.path) ? "เอาดาวออก" : "ติดดาว"}
+              {starred.has(note.path) ? t("unstar") : t("star")}
+            </button>
+            <button className="secondary" onClick={onExport}>
+              {t("export")}
             </button>
             <button className="danger" onClick={onDelete}>
-              ลบ
+              {t("delete")}
             </button>
           </div>
           <h1 style={{ marginTop: 0 }}>{note.title}</h1>
           <div className="meta">
-            {note.category} · อัปเดต {note.updated || "—"}
+            {t("updated", { category: note.category, date: note.updated || "—" })}
           </div>
           <div className="tags">
             {note.tags.map((t) => (
@@ -226,7 +241,7 @@ export function ReaderPane({
           </article>
           {note.related.length > 0 && (
             <div className="ask-panel">
-              <h2>หน้าที่เกี่ยวข้อง</h2>
+              <h2>{t("related")}</h2>
               {note.related.map((slug) => {
                 const target = lib.notes.find((n) => n.slug === slug);
                 return (
@@ -236,7 +251,7 @@ export function ReaderPane({
                     onClick={() => target && onOpenPath(target.path)}
                     disabled={!target}
                   >
-                    {target ? `เปิด: ${target.title}` : slug}
+                    {target ? t("openRelated", { title: target.title }) : slug}
                   </button>
                 );
               })}
@@ -249,31 +264,34 @@ export function ReaderPane({
         <>
           <div className="toolbar">
             <button onClick={onSave} disabled={saving}>
-              {saving ? "กำลังบันทึก…" : "บันทึก"}
+              {saving ? t("saving") : t("save")}
             </button>
             {autoSave && (
-              <span className="autosave-hint">{saving ? "กำลัง Auto Save…" : "Auto Save เปิดอยู่"}</span>
+              <span className="autosave-hint">{saving ? t("autosaveBusy") : t("autosaveOn")}</span>
             )}
             <button className="secondary" onClick={onCancelEdit}>
-              ยกเลิก
+              {t("cancel")}
             </button>
             <button className="secondary" onClick={onAttach}>
-              แนบรูป
+              {t("attach")}
+            </button>
+            <button className="secondary" onClick={onExport}>
+              {t("export")}
             </button>
             {allowOcr && (
               <button className="secondary" onClick={() => setOcrOpen(true)}>
-                อ่านข้อความจากรูป
+                {t("ocr")}
               </button>
             )}
           </div>
           <div className="editor-grid">
             <div>
               <label className="field">
-                หัวข้อ
+                {t("title")}
                 <input value={draft.title} onChange={(e) => onDraft({ ...draft, title: e.target.value })} />
               </label>
               <label className="field">
-                หมวด (ซ้อนได้ เช่น Case/Invoice)
+                {t("categoryField")}
                 <input
                   list={`cats-${paneId}`}
                   value={draft.category}
@@ -286,15 +304,15 @@ export function ReaderPane({
                 ))}
               </datalist>
               <label className="field">
-                แท็ก (คั่นด้วยจุลภาค)
+                {t("tags")}
                 <input value={pane.tagsText} onChange={(e) => onTags(e.target.value)} />
               </label>
               <label className="field">
-                slug หน้าที่เกี่ยวข้อง
+                {t("relatedSlugs")}
                 <input value={pane.relatedText} onChange={(e) => onRelated(e.target.value)} />
               </label>
               <label className="field">
-                เนื้อหา Markdown (วาง screenshot จากคลิปบอร์ดได้)
+                {t("body")}
                 <textarea
                   ref={bodyRef}
                   value={draft.body}
@@ -304,7 +322,7 @@ export function ReaderPane({
               </label>
             </div>
             <div>
-              <h2>พรีวิว</h2>
+              <h2>{t("preview")}</h2>
               <article className="markdown">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
@@ -319,7 +337,7 @@ export function ReaderPane({
       )}
       {ocrOpen && (
         <OcrDialog
-          insertLabel="แทรกในบทความ"
+          insertLabel={t("insertArticle")}
           onInsert={(snippet) => {
             if (!editing) {
               onTags(draft?.tags.join(", ") ?? "");

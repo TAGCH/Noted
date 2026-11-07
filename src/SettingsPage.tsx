@@ -2,37 +2,43 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "./api";
 import { useAuth } from "./authContext";
 import { EXTENSIONS, type ExtensionId } from "./extensions";
+import { localizeBackend, translate, useI18n, roleName, type MsgKey } from "./i18n";
 import type { AuthUser, TransferResult } from "./types";
+
+function extText(id: string, part: "name" | "desc") {
+  return translate(`ext.${id}.${part}` as MsgKey);
+}
 
 export function SettingsPage({ hidden, onContentImported }: { hidden?: boolean; onContentImported?: () => void }) {
   const { user, token, isAdmin, refreshUser, logout } = useAuth();
   const [tab, setTab] = useState<"extensions" | "account" | "users">("extensions");
   const [error, setError] = useState<string | null>(null);
 
+  const { t } = useI18n();
   if (!user || !token) return null;
 
   return (
     <section className={`settings-page${hidden ? " is-hidden" : ""}`}>
       <header className="settings-head">
         <div>
-          <h2>ตั้งค่า</h2>
-          <p>บัญชีในเครื่อง · ส่วนขยายเปิด-ปิดได้ต่อผู้ใช้</p>
+          <h2>{t("nav.settings")}</h2>
+          <p>{t("settings.lead")}</p>
         </div>
         <div className="view-tabs">
           <button type="button" className={tab === "extensions" ? "tab on" : "tab"} onClick={() => setTab("extensions")}>
-            ส่วนขยาย
+            {t("tab.extensions")}
           </button>
           <button type="button" className={tab === "account" ? "tab on" : "tab"} onClick={() => setTab("account")}>
-            บัญชี
+            {t("tab.account")}
           </button>
           {isAdmin && (
             <button type="button" className={tab === "users" ? "tab on" : "tab"} onClick={() => setTab("users")}>
-              ผู้ใช้
+              {t("tab.users")}
             </button>
           )}
         </div>
       </header>
-      {error && <p className="settings-error">{error}</p>}
+      {error && <p className="settings-error">{localizeBackend(error)}</p>}
       {tab === "extensions" && (
         <ExtensionsPanel
           token={token}
@@ -76,6 +82,7 @@ function ExtensionsPanel({
 }) {
   const enabled = new Set(user.enabled_extensions);
   const [busy, setBusy] = useState<string | null>(null);
+  const { t } = useI18n();
 
   async function toggle(id: ExtensionId) {
     const next = enabled.has(id)
@@ -97,7 +104,7 @@ function ExtensionsPanel({
     <div>
       {isAdmin && (
         <p className="meta settings-note">
-          สวิตช์ด้านล่างมีผลกับบัญชีที่ล็อกอินอยู่ ชุดของเจ้าหน้าที่แต่ละคนตั้งได้ที่แท็บ ผู้ใช้
+          {t("ext.note")}
         </p>
       )}
     <div className="ext-grid">
@@ -106,15 +113,15 @@ function ExtensionsPanel({
         return (
           <article key={ext.id} className={`ext-card${on ? " on" : ""}`}>
             <div>
-              <h3>{ext.name}</h3>
-              <p>{ext.description}</p>
+              <h3>{extText(ext.id, "name")}</h3>
+              <p>{extText(ext.id, "desc")}</p>
             </div>
             <button
               type="button"
               className={`switch${on ? " on" : ""}`}
               role="switch"
               aria-checked={on}
-              aria-label={ext.name}
+              aria-label={extText(ext.id, "name")}
               disabled={busy === ext.id}
               onClick={() => void toggle(ext.id)}
             >
@@ -149,6 +156,7 @@ function TransferCard({
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   async function run(id: string, action: () => Promise<TransferResult>) {
     setBusy(id);
@@ -170,22 +178,22 @@ function TransferCard({
   return (
     <article className="ext-card transfer-card">
       <div>
-        <h3>นำเข้าและส่งออก</h3>
-        <p>ส่งออกคลังคู่มือหรือบัญชีบนเครื่องนี้ แล้วนำไฟล์เดิมกลับเข้ามาได้ เนื้อหาที่ชื่อซ้ำจะถูกเขียนทับ</p>
+        <h3>{t("transfer.title")}</h3>
+        <p>{t("transfer.lead")}</p>
       </div>
       <div className="transfer-actions">
         <button type="button" disabled={busy !== null} onClick={() => void run("content", () => api.exportContent(token))}>
-          {busy === "content" ? "กำลังส่งออก…" : "ส่งออกเนื้อหา"}
+          {busy === "content" ? t("transfer.contentBusy") : t("transfer.content")}
         </button>
         <button type="button" className="secondary" disabled={busy !== null} onClick={() => void run("profile", () => api.exportProfile(token))}>
-          {busy === "profile" ? "กำลังส่งออก…" : "ส่งออกโปรไฟล์"}
+          {busy === "profile" ? t("transfer.profileBusy") : t("transfer.profile")}
         </button>
         <button type="button" className="secondary" disabled={busy !== null} onClick={() => void run("import", () => api.importTransfer(token))}>
-          {busy === "import" ? "กำลังนำเข้า…" : "นำเข้า"}
+          {busy === "import" ? t("transfer.importBusy") : t("transfer.import")}
         </button>
       </div>
-      {note && <p className="ok-msg">{note}</p>}
-      {error && <p className="settings-error">{error}</p>}
+      {note && <p className="ok-msg">{localizeBackend(note)}</p>}
+      {error && <p className="settings-error">{localizeBackend(error)}</p>}
     </article>
   );
 }
@@ -204,11 +212,12 @@ function AccountPanel({
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState(false);
+  const { t } = useI18n();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (next !== confirm) {
-      onError("รหัสผ่านใหม่ไม่ตรงกัน");
+      onError(translate("passwordMismatch"));
       return;
     }
     setBusy(true);
@@ -234,26 +243,26 @@ function AccountPanel({
         <div>
           <strong>{user.display_name}</strong>
           <div className="meta">
-            @{user.username} · {user.role === "admin" ? "ผู้ดูแลระบบ" : "เจ้าหน้าที่"}
+            @{user.username} · {roleName(user.role)}
           </div>
         </div>
       </div>
-      <h3>เปลี่ยนรหัสผ่าน</h3>
+      <h3>{t("changePassword")}</h3>
       <label className="field">
-        รหัสผ่านปัจจุบัน
+        {t("currentPassword")}
         <input type="password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
       </label>
       <label className="field">
-        รหัสผ่านใหม่
+        {t("newPassword")}
         <input type="password" value={next} onChange={(e) => setNext(e.target.value)} required />
       </label>
       <label className="field">
-        ยืนยันรหัสผ่านใหม่
+        {t("confirmPassword")}
         <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />
       </label>
-      {ok && <p className="ok-msg">เปลี่ยนรหัสผ่านแล้ว</p>}
+      {ok && <p className="ok-msg">{t("passwordChanged")}</p>}
       <button type="submit" disabled={busy}>
-        {busy ? "กำลังบันทึก…" : "บันทึกรหัสผ่าน"}
+        {busy ? t("savingPassword") : t("savePassword")}
       </button>
     </form>
   );
@@ -264,6 +273,7 @@ function LoginPolicyCard({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     let cancelled = false;
@@ -288,7 +298,7 @@ function LoginPolicyCard({ token }: { token: string }) {
     try {
       const value = await api.setPasswordRequired(token, next);
       setRequired(value);
-      setSaved(value ? "เปิดใช้รหัสผ่านแล้ว" : "ปิดรหัสผ่านแล้ว กดโปรไฟล์แล้วเข้าได้เลย");
+      setSaved(value ? t("policy.on") : t("policy.off"));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -299,17 +309,14 @@ function LoginPolicyCard({ token }: { token: string }) {
   return (
     <article className="ext-card policy-card">
       <div>
-        <h3>รหัสผ่านตอนเข้าใช้งาน</h3>
-        <p>
-          เปิดอยู่ต้องใส่รหัสหลังเลือกโปรไฟล์ ปิดแล้วกดโปรไฟล์เพื่อเข้าได้ทันที รหัสที่ตั้งไว้ยังอยู่
-          พอเปิดกลับมาใช้รหัสเดิมได้
-        </p>
-        {saved && <p className="ok-msg">{saved}</p>}
-        {error && <p className="settings-error">{error}</p>}
+        <h3>{t("policy.title")}</h3>
+        <p>{t("policy.lead")}</p>
+        {saved && <p className="ok-msg">{localizeBackend(saved)}</p>}
+        {error && <p className="settings-error">{localizeBackend(error)}</p>}
       </div>
       <div className="policy-actions">
         <button type="button" className={required ? "" : "secondary"} disabled={busy || required === null} onClick={() => void save(true)}>
-          ต้องใช้รหัส
+          {t("policy.required")}
         </button>
         <button
           type="button"
@@ -317,7 +324,7 @@ function LoginPolicyCard({ token }: { token: string }) {
           disabled={busy || required === null}
           onClick={() => void save(false)}
         >
-          ไม่ต้องใช้รหัส
+          {t("policy.optional")}
         </button>
       </div>
     </article>
@@ -341,6 +348,7 @@ function UsersPanel({
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("agent");
   const [busy, setBusy] = useState(false);
+  const { t } = useI18n();
 
   async function reload() {
     setUsers(await api.listUsers(token));
@@ -372,32 +380,32 @@ function UsersPanel({
     <div className="users-panel">
       <LoginPolicyCard token={token} />
       <form className="settings-form create-user" onSubmit={onCreate}>
-        <h3>เพิ่มผู้ใช้</h3>
+        <h3>{t("addUser")}</h3>
         <div className="form-row">
           <label className="field">
-            ชื่อที่แสดง
+            {t("displayName")}
             <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
           </label>
           <label className="field">
-            ชื่อผู้ใช้
+            {t("username")}
             <input value={username} onChange={(e) => setUsername(e.target.value)} required />
           </label>
         </div>
         <div className="form-row">
           <label className="field">
-            รหัสผ่าน
+            {t("password")}
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </label>
           <label className="field">
-            บทบาท
+            {t("role")}
             <select value={role} onChange={(e) => setRole(e.target.value)}>
-              <option value="agent">เจ้าหน้าที่</option>
-              <option value="admin">ผู้ดูแลระบบ</option>
+              <option value="agent">{t("role.agent")}</option>
+              <option value="admin">{t("role.admin")}</option>
             </select>
           </label>
         </div>
         <button type="submit" disabled={busy}>
-          สร้างบัญชี
+          {t("createAccount")}
         </button>
       </form>
       <div className="user-list">
@@ -407,11 +415,11 @@ function UsersPanel({
             <div className="user-row-main">
               <strong>
                 {u.display_name}
-                {u.id === me.id ? " (คุณ)" : ""}
+                {u.id === me.id ? t("you") : ""}
               </strong>
               <div className="meta">
-                @{u.username} · {u.role === "admin" ? "ผู้ดูแล" : "เจ้าหน้าที่"}
-                {u.disabled ? " · ปิดใช้งาน" : ""}
+                @{u.username} · {roleName(u.role, "short")}
+                {u.disabled ? t("disabledMark") : ""}
               </div>
               <div className="ext-mini">
                 {EXTENSIONS.map((ext) => {
@@ -421,7 +429,7 @@ function UsersPanel({
                       key={ext.id}
                       type="button"
                       className={`ext-chip${on ? " on" : ""}`}
-                      title={ext.description}
+                      title={extText(ext.id, "desc")}
                       onClick={async () => {
                         onError(null);
                         try {
@@ -436,7 +444,7 @@ function UsersPanel({
                         }
                       }}
                     >
-                      {ext.name}
+                      {extText(ext.id, "name")}
                     </button>
                   );
                 })}
@@ -457,7 +465,7 @@ function UsersPanel({
                   }
                 }}
               >
-                {u.disabled ? "เปิดใช้" : "ปิดใช้"}
+                {u.disabled ? t("enable") : t("disable")}
               </button>
             )}
           </article>

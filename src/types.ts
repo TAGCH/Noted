@@ -116,6 +116,13 @@ export type AuthStatus = {
   user: AuthUser | null;
 };
 
+export type ExportNoteResult = {
+  cancelled: boolean;
+  message: string;
+};
+
+export type NoteExportFormat = "md" | "html" | "doc";
+
 export type TransferResult = {
   cancelled: boolean;
   message: string;

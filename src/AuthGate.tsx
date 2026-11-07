@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { useAuth } from "./authContext";
+import { LanguageSwitch, roleName, translate, useI18n, localizeBackend } from "./i18n";
 import type { LoginAccount } from "./types";
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
@@ -39,26 +40,30 @@ function Landing({
   error?: string | null;
   onStart?: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="landing">
+      <div className="landing-lang">
+        <LanguageSwitch />
+      </div>
       <section className="landing-hero">
         <div className="brand landing-brand">
           Support<span>KB</span>
         </div>
         <p className="landing-kicker">Technical Support</p>
-        <h1>คู่มือซัพพอร์ตบนเครื่องคุณ</h1>
-        <p>อ่าน เขียน และค้นหาวิธีแก้เคสได้ในแอปเดียว ไฟล์อยู่บนเครื่อง ไม่ถูกส่งขึ้นอินเทอร์เน็ต</p>
+        <h1>{t("landing.title")}</h1>
+        <p>{t("landing.lead")}</p>
       </section>
       <section className="landing-side">
-        <h2>เริ่มจากโปรไฟล์บนเครื่องนี้</h2>
+        <h2>{t("landing.start")}</h2>
         <ul className="feature-list">
           <li>
             <span className="feature-mark" aria-hidden="true">
               <SearchIcon />
             </span>
             <span>
-              <strong>ค้นหาคู่มือ</strong>
-              <small>หาโพสต์จากคำที่เจอในเคสจริง</small>
+              <strong>{t("landing.search")}</strong>
+              <small>{t("landing.searchHint")}</small>
             </span>
           </li>
           <li>
@@ -66,8 +71,8 @@ function Landing({
               <NoteIcon />
             </span>
             <span>
-              <strong>เขียนและแนบรูป</strong>
-              <small>บันทึกวิธีแก้ไว้ใช้ครั้งถัดไป</small>
+              <strong>{t("landing.write")}</strong>
+              <small>{t("landing.writeHint")}</small>
             </span>
           </li>
           <li>
@@ -75,14 +80,14 @@ function Landing({
               <SparkIcon />
             </span>
             <span>
-              <strong>ถามในเครื่อง</strong>
-              <small>ใช้ AI ผ่าน Ollama เมื่อเปิดส่วนขยายไว้</small>
+              <strong>{t("landing.ask")}</strong>
+              <small>{t("landing.askHint")}</small>
             </span>
           </li>
         </ul>
-        {error && <p className="auth-error">{error}</p>}
+        {error && <p className="auth-error">{localizeBackend(error)}</p>}
         <button type="button" className="landing-cta" disabled={busy || !onStart} onClick={onStart}>
-          {busy ? "กำลังเปิดแอป…" : needsSetup ? "สร้างบัญชีแรก" : "เลือกโปรไฟล์"}
+          {busy ? t("landing.opening") : needsSetup ? t("landing.first") : t("landing.choose")}
         </button>
       </section>
     </div>
@@ -97,11 +102,12 @@ function SetupForm({ onBack }: { onBack: () => void }) {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (password !== confirm) {
-      setError("รหัสผ่านไม่ตรงกัน");
+      setError(t("passwordMismatchSetup"));
       return;
     }
     setBusy(true);
@@ -118,39 +124,42 @@ function SetupForm({ onBack }: { onBack: () => void }) {
   return (
     <div className="auth-screen">
       <form className="auth-card" onSubmit={onSubmit}>
-        <button type="button" className="gate-back" onClick={onBack}>
-          หน้าแรก
-        </button>
+        <div className="auth-tools">
+          <button type="button" className="gate-back" onClick={onBack}>
+            {t("home")}
+          </button>
+          <LanguageSwitch />
+        </div>
         <div className="brand auth-brand">
           Support<span>KB</span>
         </div>
-        <h1>สร้างผู้ดูแลระบบ</h1>
-        <p className="gate-lead">ครั้งแรกบนเครื่องนี้ — บัญชีอยู่บนเครื่องคุณ ไม่ขึ้นอินเทอร์เน็ต</p>
+        <h1>{t("setup.title")}</h1>
+        <p className="gate-lead">{t("setup.lead")}</p>
         <label className="field">
-          ชื่อที่แสดง
+          {t("displayName")}
           <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} autoFocus required />
         </label>
         <label className="field">
-          ชื่อผู้ใช้ (a-z, 0-9)
+          {t("usernameRule")}
           <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
         </label>
         <PasswordField
-          label="รหัสผ่าน (อย่างน้อย 6 ตัว)"
+          label={t("passwordRule")}
           value={password}
           onChange={setPassword}
           autoComplete="new-password"
           required
         />
         <PasswordField
-          label="ยืนยันรหัสผ่าน"
+          label={t("confirmPasswordShort")}
           value={confirm}
           onChange={setConfirm}
           autoComplete="new-password"
           required
         />
-        {error && <p className="auth-error">{error}</p>}
+        {error && <p className="auth-error">{localizeBackend(error)}</p>}
         <button type="submit" disabled={busy}>
-          {busy ? "กำลังสร้าง…" : "สร้างบัญชีแล้วเข้าใช้งาน"}
+          {busy ? t("creating") : t("createAndEnter")}
         </button>
       </form>
     </div>
@@ -167,6 +176,7 @@ function LoginForm({ onBack }: { onBack: () => void }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     let cancelled = false;
@@ -193,7 +203,7 @@ function LoginForm({ onBack }: { onBack: () => void }) {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!username) {
-      setError("เลือกบัญชีก่อน");
+      setError(t("pickAccountFirst"));
       return;
     }
     setBusy(true);
@@ -229,27 +239,24 @@ function LoginForm({ onBack }: { onBack: () => void }) {
     <div className="gate">
       <header className="gate-bar">
         <button type="button" className="gate-back" onClick={onBack}>
-          หน้าแรก
+          {t("home")}
         </button>
         <div className="brand">
           Support<span>KB</span>
         </div>
+        <LanguageSwitch />
       </header>
       <div className="gate-body">
-        <h1>เลือกโปรไฟล์</h1>
+        <h1>{t("chooseProfile")}</h1>
         <p className="gate-lead">
-          {passwordRequired
-            ? "กดช่องโปรไฟล์ แล้วใส่รหัสผ่าน"
-            : busy
-              ? "กำลังเข้าใช้งาน…"
-              : "กดช่องโปรไฟล์เพื่อเข้าใช้งานได้เลย"}
+          {passwordRequired ? t("profilePassword") : busy ? t("signingIn") : t("profileClick")}
         </p>
 
-        {accounts === null && !loadError && <p className="gate-lead">กำลังโหลดโปรไฟล์…</p>}
+        {accounts === null && !loadError && <p className="gate-lead">{t("loadingProfiles")}</p>}
         {loadError && (
           <form className="auth-card" onSubmit={onSubmit}>
             <label className="field">
-              ชื่อผู้ใช้
+              {t("username")}
               <input
                 value={manualUsername}
                 onChange={(e) => setManualUsername(e.target.value)}
@@ -259,28 +266,28 @@ function LoginForm({ onBack }: { onBack: () => void }) {
               />
             </label>
             <PasswordField
-              label="รหัสผ่าน"
+              label={t("password")}
               value={password}
               onChange={setPassword}
               autoComplete="current-password"
               required
             />
-            {error && <p className="auth-error">{error}</p>}
+            {error && <p className="auth-error">{localizeBackend(error)}</p>}
             <button type="submit" disabled={busy || !username}>
-              {busy ? "กำลังเข้า…" : "เข้าสู่ระบบ"}
+              {busy ? t("entering") : t("enter")}
             </button>
           </form>
         )}
-        {accounts && accounts.length === 0 && <p className="gate-lead">ยังไม่มีบัญชีบนเครื่องนี้</p>}
+        {accounts && accounts.length === 0 && <p className="gate-lead">{t("noAccounts")}</p>}
 
         {accounts && accounts.length > 0 && !selected && (
           <>
-            <div className="profile-grid" role="listbox" aria-label="เลือกโปรไฟล์">
+            <div className="profile-grid" role="listbox" aria-label={t("chooseProfile")}>
               {accounts.map((account) => (
                 <ProfileTile key={account.id} account={account} onChoose={choose} disabled={busy} />
               ))}
             </div>
-            {error && <p className="auth-error">{error}</p>}
+            {error && <p className="auth-error">{localizeBackend(error)}</p>}
           </>
         )}
 
@@ -293,27 +300,27 @@ function LoginForm({ onBack }: { onBack: () => void }) {
                 </span>
                 <strong>{selected.display_name}</strong>
                 <span className="role-pill">@{selected.username}</span>
-                <span className="role-pill">{roleLabel(selected.role)}</span>
+                <span className="role-pill">{roleName(selected.role, "short")}</span>
               </div>
               <div className="profile-stage-form">
                 <PasswordField
-                  label="รหัสผ่าน"
+                  label={t("password")}
                   value={password}
                   onChange={setPassword}
                   autoComplete="current-password"
                   autoFocus
                   required
                 />
-                {error && <p className="auth-error">{error}</p>}
+                {error && <p className="auth-error">{localizeBackend(error)}</p>}
                 <button type="submit" disabled={busy || !password}>
-                  {busy ? "กำลังเข้า…" : "เข้าสู่ระบบ"}
+                  {busy ? t("entering") : t("enter")}
                 </button>
               </div>
             </div>
             {others.length > 0 && (
               <div className="profile-switch">
-                <span>โปรไฟล์อื่น</span>
-                <div className="profile-grid compact" role="listbox" aria-label="เปลี่ยนโปรไฟล์">
+                <span>{t("otherProfiles")}</span>
+                <div className="profile-grid compact" role="listbox" aria-label={t("switchProfile")}>
                   {others.map((account) => (
                     <ProfileTile key={account.id} account={account} onChoose={choose} compact />
                   ))}
@@ -351,7 +358,7 @@ function ProfileTile({
       </span>
       <strong>{account.display_name}</strong>
       <span className="role-pill">
-        {account.disabled ? "ปิดใช้งาน" : roleLabel(account.role)}
+        {account.disabled ? translate("disabled") : roleName(account.role, "short")}
       </span>
     </button>
   );
@@ -373,6 +380,7 @@ function PasswordField({
   required?: boolean;
 }) {
   const [visible, setVisible] = useState(false);
+  const { t } = useI18n();
   return (
     <label className="field">
       {label}
@@ -388,7 +396,7 @@ function PasswordField({
         <button
           type="button"
           className="password-toggle"
-          aria-label={visible ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน"}
+          aria-label={visible ? t("hidePassword") : t("showPassword")}
           aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
         >
@@ -445,12 +453,6 @@ function SparkIcon() {
       <path d="M12 3.5 13.8 9 19.5 12 13.8 15 12 20.5 10.2 15 4.5 12 10.2 9 12 3.5Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
   );
-}
-
-function roleLabel(role: string) {
-  if (role === "admin") return "ผู้ดูแล";
-  if (role === "agent") return "เจ้าหน้าที่";
-  return role;
 }
 
 function initials(name: string) {
