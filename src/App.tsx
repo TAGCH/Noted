@@ -11,6 +11,7 @@ import { ReaderPane, emptyPane, isPaneDirty, paneFromNote, type PaneState } from
 import { ModelsPage } from "./ModelsPage";
 import { OllamaGuidePage } from "./OllamaGuidePage";
 import { SettingsPage } from "./SettingsPage";
+import { Brand } from "./Brand";
 import { LanguageSwitch, localizeBackend, roleName, useI18n } from "./i18n";
 import { Sash, clamp, useStoredBool, useStoredNumber } from "./splitter";
 
@@ -81,9 +82,9 @@ export default function App() {
   const closeCtx = useCallback(() => setCtx(null), []);
   const bodyRef0 = useRef<HTMLTextAreaElement>(null);
   const bodyRef1 = useRef<HTMLTextAreaElement>(null);
-  const [sidebarW, setSidebarW] = useStoredNumber("skb-sidebar-w", 260, 180, 480);
-  const [listW, setListW] = useStoredNumber("skb-list-w", 300, 180, 520);
-  const [splitRatio, setSplitRatio] = useStoredNumber("skb-split-ratio", 0.5, 0.22, 0.78);
+  const [sidebarW, setSidebarW] = useStoredNumber("noted-sidebar-w", 260, 180, 480);
+  const [listW, setListW] = useStoredNumber("noted-list-w", 300, 180, 520);
+  const [splitRatio, setSplitRatio] = useStoredNumber("noted-split-ratio", 0.5, 0.22, 0.78);
   const [colorPicker, setColorPicker] = useState<{ path: string; x: number; y: number } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const editorsRef = useRef<HTMLDivElement>(null);
@@ -106,7 +107,7 @@ export default function App() {
     submitLabel?: string;
     onSubmit: (value: string) => Promise<void>;
   } | null>(null);
-  const [autoSave, setAutoSave] = useStoredBool("skb-autosave", false);
+  const [autoSave, setAutoSave] = useStoredBool("noted-autosave", false);
   const effectiveAutoSave = allowAutosave && autoSave;
   const [unsaved, setUnsaved] = useState<{
     titles: string[];
@@ -880,9 +881,7 @@ export default function App() {
   return (
     <div className={`app${view === "chat" ? " chat-mode" : ""}${view === "settings" || view === "models" || view === "ollama" ? " settings-mode" : ""}`}>
       <header className="topbar">
-        <div className="brand">
-          Support<span>KB</span>
-        </div>
+        <Brand />
         <div className="view-tabs">
           <button
             type="button"
@@ -1423,13 +1422,12 @@ export default function App() {
           defaultCategory={newPostCategory}
           onClose={() => setNewPostCategory(null)}
           onCreate={async (title, cat) => {
-            const body = await api.supportTemplate();
             const saved = await api.saveNote({
               title,
               category: cat,
               tags: [],
               related: [],
-              body,
+              body: "",
             });
             await refresh();
             setSearch("");
@@ -1891,7 +1889,7 @@ function NewPostDialog({
       >
         <h2>{t("newPost")}</h2>
         <label className="field">
-          {t("caseTitle")}
+          {t("noteTitle")}
           <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
         </label>
         <label className="field">
@@ -1905,7 +1903,7 @@ function NewPostDialog({
         </label>
         <div className="toolbar">
           <button type="submit" disabled={busy}>
-            {t("createTemplate")}
+            {t("createNote")}
           </button>
           <button type="button" className="secondary" onClick={onClose}>
             {t("cancel")}

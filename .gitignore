@@ -1,5 +1,6 @@
 node_modules
 dist
+public/tesseract/
 .DS_Store
 src-tauri/target
 src-tauri/gen
@@ -8,10 +9,10 @@ src-tauri/gen
 *.sqlite-wal
 *.sqlite-shm
 
-# โพสต์และหมวดตัวอย่าง (ไม่ขึ้น GitHub)
+# โน้ตและหมวดตัวอย่าง (ไม่ขึ้น GitHub)
 kb-examples/
 
-# คลังความรู้จริงถ้าถูกคัดลอกมาในโปรเจกต์
-SupportKB/
+# คลังโน้ตจริงถ้าถูกคัดลอกมาในโปรเจกต์
+Noted/
 _stars.json
 _category_colors.json

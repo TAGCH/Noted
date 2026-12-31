@@ -2,27 +2,27 @@ export const EXTENSIONS = [
   {
     id: "chat-ai",
     name: "แชท AI",
-    description: "แท็บคุยกับโมเดลในเครื่อง (Ollama) จากคลังคู่มือ",
+    description: "ถามโมเดลในเครื่อง (Ollama) จากโน้ตที่จดไว้",
   },
   {
     id: "ocr",
     name: "อ่านข้อความจากรูป",
-    description: "OCR ในเครื่อง สำหรับบทความและแชท",
+    description: "OCR ในเครื่อง สำหรับโน้ตและแชท",
   },
   {
     id: "seed-examples",
-    name: "ตัวอย่างคู่มือ",
-    description: "ปุ่มเติมเคสตัวอย่างลงคลัง (ผู้ดูแลระบบ)",
+    name: "คู่มือการใช้งาน",
+    description: "ปุ่มใส่คู่มือการใช้งานลงคลัง (ผู้ดูแลระบบ)",
   },
   {
     id: "split-view",
     name: "จอสอง",
-    description: "เปิดบทความคู่กันและปุ่มแยกจอ",
+    description: "เปิดโน้ตคู่กันและปุ่มแยกจอ",
   },
   {
     id: "autosave",
     name: "Auto Save",
-    description: "บันทึกบทความอัตโนมัติขณะแก้ไข",
+    description: "บันทึกโน้ตอัตโนมัติขณะแก้ไข",
   },
   {
     id: "theme-dark",

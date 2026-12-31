@@ -236,21 +236,23 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 
 fn expand_terms(terms: &[String]) -> Vec<String> {
     const SYN: &[(&str, &[&str])] = &[
-        ("ชำระ", &["ชำระเงิน", "จ่ายเงิน", "โอนเงิน", "สลิป", "invoice", "payment", "billing", "pay"]),
-        ("จ่าย", &["ชำระ", "โอน"]),
-        ("invoice", &["ชำระ", "บิล", "ใบแจ้งหนี้"]),
-        ("payment", &["ชำระ", "โอน"]),
-        ("billing", &["ชำระ", "บิล"]),
-        ("dns", &["ดีเอ็นเอส", "เนมเซิร์ฟเวอร์", "nameserver"]),
-        ("ssl", &["ใบรับรอง", "https"]),
-        ("email", &["อีเมล", "เมล"]),
-        ("อีเมล", &["email", "mail"]),
-        ("โดเมน", &["domain"]),
-        ("domain", &["โดเมน"]),
-        ("wordpress", &["เวิร์ดเพรส", "wp-admin"]),
-        ("เวิร์ดเพรส", &["wordpress", "wp-admin"]),
-        ("โฮสติ้ง", &["hosting"]),
-        ("hosting", &["โฮสติ้ง"]),
+        ("รหัสผ่าน", &["password", "พาสเวิร์ด"]),
+        ("password", &["รหัสผ่าน", "พาสเวิร์ด"]),
+        ("ไวไฟ", &["wifi", "wi-fi"]),
+        ("wifi", &["wi-fi", "ไวไฟ"]),
+        ("wi-fi", &["wifi", "ไวไฟ"]),
+        ("อีเมล", &["email", "e-mail"]),
+        ("email", &["อีเมล", "e-mail"]),
+        ("ประชุม", &["meeting"]),
+        ("meeting", &["ประชุม"]),
+        ("นัด", &["นัดหมาย", "appointment"]),
+        ("appointment", &["นัด", "นัดหมาย"]),
+        ("เบอร์", &["เบอร์โทร", "โทรศัพท์", "phone"]),
+        ("phone", &["เบอร์", "โทรศัพท์"]),
+        ("ลิงก์", &["link", "url"]),
+        ("link", &["ลิงก์", "url"]),
+        ("สูตร", &["recipe"]),
+        ("recipe", &["สูตร"]),
     ];
     let mut out = terms.to_vec();
     let mut seen: std::collections::HashSet<String> =
@@ -270,62 +272,12 @@ fn expand_terms(terms: &[String]) -> Vec<String> {
     out
 }
 
-fn topic_markers(query: &str) -> Vec<&'static str> {
-    let q = query.to_lowercase();
-    let groups: &[(&[&str], &[&str])] = &[
-        (
-            &["wordpress", "เวิร์ดเพรส", "wp-admin"],
-            &["wordpress", "เวิร์ดเพรส", "wp-admin"],
-        ),
-        (
-            &["invoice", "ชำระ", "สลิป", "billing", "payment"],
-            &["invoice", "ชำระ", "สลิป", "billing", "payment", "ใบแจ้งหนี้"],
-        ),
-        (&["โดเมน", "domain"], &["โดเมน", "domain"]),
-        (&["อีเมล", "email", "เมลเด้ง", "spf", "dkim"], &["อีเมล", "email", "spf", "dkim", "เมล"]),
-        (&["ssl", "https", "ใบรับรอง"], &["ssl", "https", "ใบรับรอง"]),
-        (&["โฮสติ้ง", "hosting"], &["โฮสติ้ง", "hosting"]),
-        (&["vps"], &["vps"]),
-        (&["dns", "ดีเอ็นเอส", "เนมเซิร์ฟเวอร์"], &["dns", "ดีเอ็นเอส", "เนมเซิร์ฟเวอร์", "nameserver"]),
-        (&["template", "เทมเพลต"], &["template", "เทมเพลต"]),
-    ];
-    let mut markers = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (needles, note_marks) in groups {
-        if needles.iter().any(|n| q.contains(&n.to_lowercase())) {
-            for m in *note_marks {
-                if seen.insert(*m) {
-                    markers.push(*m);
-                }
-            }
-        }
-    }
-    markers
-}
-
-fn note_matches_markers(note: &Note, markers: &[&str]) -> bool {
-    if markers.is_empty() {
-        return true;
-    }
-    let hay = format!(
-        "{} {} {} {} {}",
-        note.title,
-        note.category,
-        note.tags.join(" "),
-        note.path,
-        note.body.chars().take(2000).collect::<String>()
-    )
-    .to_lowercase();
-    markers.iter().any(|m| hay.contains(&m.to_lowercase()))
-}
-
 pub async fn retrieve(
     vault: &Path,
     query: &str,
     embed_model: Option<&str>,
 ) -> Result<(Vec<NoteSummary>, bool), String> {
     let terms = expand_terms(&db::query_terms(query));
-    let markers = topic_markers(query);
     let mut ranked: Vec<(f32, String)> = Vec::new();
     {
         let conn = db::open_db(vault)?;
@@ -374,9 +326,6 @@ pub async fn retrieve(
             continue;
         }
         if let Some(note) = db::get_note(&conn, &path)? {
-            if !note_matches_markers(&note, &markers) {
-                continue;
-            }
             related.push(NoteSummary {
                 path: note.path,
                 slug: note.slug,
@@ -397,7 +346,7 @@ pub async fn retrieve(
 pub fn build_system_prompt(notes: &[Note]) -> String {
     let mut ctx = String::new();
     if notes.is_empty() {
-        ctx.push_str("(ยังไม่พบบทความที่ตรงกับคำถามในคลัง)\n");
+        ctx.push_str("(ยังไม่พบโน้ตที่ตรงกับคำถามในคลัง)\n");
     } else {
         for note in notes {
             let mut body = note.body.clone();
@@ -411,13 +360,14 @@ pub fn build_system_prompt(notes: &[Note]) -> String {
         }
     }
     format!(
-        "คุณเป็นผู้ช่วย Technical Support ของคลังคู่มือ SupportKB บนเครื่องนี้\n\
+        "คุณเป็นผู้ช่วยในแอปจดโน้ต Noted หน้าที่คือตอบคำถามเจ้าของโน้ตจากสิ่งที่เขาจดไว้\n\
 Language rule (must follow): Reply in Thai only. Never reply in Chinese. Never use CJK ideographs.\n\
-ศัพท์เทคนิคภาษาอังกฤษใช้ได้ เช่น DNS, SPF, SSL, invoice, template\n\
+ชื่อเฉพาะและศัพท์ภาษาอังกฤษที่อยู่ในโน้ตใช้ตามเดิมได้\n\
 คุยต่อเนื่องได้ ถามกลับได้ถ้าข้อมูลไม่พอ\n\
-ใช้เฉพาะคลังด้านล่าง ห้ามแต่งขั้นตอนที่ไม่มีในคลัง\n\
-ถ้าคลังไม่ครอบคลุม ให้บอกตรงๆ และชี้บทความที่ใกล้เคียงถ้ามี\n\
-ท้ายคำตอบลิสต์ชื่อบทความที่ใช้ เป็นภาษาไทย\n\n\
-คลังความรู้ที่ดึงมาครั้งนี้:\n{ctx}"
+ใช้เฉพาะโน้ตด้านล่าง ห้ามแต่งข้อมูลที่ไม่มีในโน้ต\n\
+ตัวเลข วันที่ ชื่อ และรหัส ให้คัดลอกตามโน้ตทุกตัวอักษร\n\
+ถ้าในโน้ตไม่มีคำตอบ ให้บอกตรงๆ และชี้โน้ตที่ใกล้เคียงถ้ามี\n\
+ท้ายคำตอบลิสต์ชื่อโน้ตที่ใช้ เป็นภาษาไทย\n\n\
+โน้ตที่ค้นเจอครั้งนี้:\n{ctx}"
     )
 }

@@ -288,11 +288,11 @@ fn relocate_category(vault: &Path, from: &str, to: &str) -> Result<String, Strin
 pub fn rename_note(vault: &Path, path: &str, new_title: &str) -> Result<Note, String> {
     let title = new_title.trim();
     if title.is_empty() {
-        return Err("ชื่อโพสต์ว่างไม่ได้".into());
+        return Err("ชื่อโน้ตว่างไม่ได้".into());
     }
     let abs = abs_note_path(vault, path);
     if !abs.exists() {
-        return Err("ไม่พบบทความนี้".into());
+        return Err("ไม่พบโน้ตนี้".into());
     }
     let raw = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
     let mut note = note_parse::parse_note(&raw, &abs, vault);
@@ -339,7 +339,7 @@ pub fn move_note(vault: &Path, path: &str, new_category: &str) -> Result<Note, S
     let category = sanitize_category(new_category);
     let abs = abs_note_path(vault, path);
     if !abs.exists() {
-        return Err("ไม่พบบทความนี้".into());
+        return Err("ไม่พบโน้ตนี้".into());
     }
     let raw = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
     let mut note = note_parse::parse_note(&raw, &abs, vault);

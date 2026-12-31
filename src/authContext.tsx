@@ -3,7 +3,7 @@ import { api } from "./api";
 import type { ExtensionId } from "./extensions";
 import type { AuthUser } from "./types";
 
-const TOKEN_KEY = "skb-auth-token";
+const TOKEN_KEY = "noted-auth-token";
 
 type AuthContextValue = {
   ready: boolean;

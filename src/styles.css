@@ -62,7 +62,7 @@ body { background: var(--bg); color: var(--ink); }
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 .topbar .brand { color: #fff; }
-.topbar .brand span { color: #93c5fd; }
+.topbar .brand-dot, .landing-brand .brand-dot, [data-theme="dark"] .brand-dot { color: #fbbf24; }
 .topbar .search {
   min-width: 120px;
   background: rgba(255, 255, 255, 0.06);
@@ -142,6 +142,9 @@ body { background: var(--bg); color: var(--ink); }
 .topbar .user-chip-text small { color: #94a3b8; }
 
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
   font-weight: 700;
   letter-spacing: 0.02em;
   min-width: 0;
@@ -151,7 +154,8 @@ body { background: var(--bg); color: var(--ink); }
   min-width: 120px;
 }
 
-.brand span { color: var(--accent); }
+.brand img { width: 1.5em; height: 1.5em; flex-shrink: 0; }
+.brand-dot { color: #d97706; }
 
 .search, .ask-input, input, textarea, select {
   font: inherit;

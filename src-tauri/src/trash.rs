@@ -110,7 +110,7 @@ fn count_md(path: &Path) -> usize {
 pub fn trash_note(vault: &Path, rel: &str, title: &str) -> Result<TrashItem, String> {
     let abs = abs_note_path(vault, rel);
     if !abs.exists() {
-        return Err("ไม่พบบทความนี้".into());
+        return Err("ไม่พบโน้ตนี้".into());
     }
     let id = new_id();
     let dir = item_dir(vault, &id);

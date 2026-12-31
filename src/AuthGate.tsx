@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { Brand } from "./Brand";
 import { useAuth } from "./authContext";
 import { LanguageSwitch, localizeBackend, roleName, translate, useI18n } from "./i18n";
 import type { LoginAccount, TrashedAccount } from "./types";
@@ -66,10 +67,8 @@ function Landing({
   return (
     <div className="landing">
       <section className="landing-hero">
-        <div className="brand landing-brand">
-          Support<span>KB</span>
-        </div>
-        <p className="landing-kicker">Technical Support</p>
+        <Brand className="landing-brand" />
+        <p className="landing-kicker">{t("landing.kicker")}</p>
         <h1>{t("landing.title")}</h1>
         <p className="landing-lead">{t("landing.lead")}</p>
       </section>
@@ -104,6 +103,15 @@ function Landing({
             <span>
               <strong>{t("landing.ask")}</strong>
               <small>{t("landing.askHint")}</small>
+            </span>
+          </li>
+          <li>
+            <span className="feature-mark" aria-hidden="true">
+              <ScanIcon />
+            </span>
+            <span>
+              <strong>{t("landing.ocr")}</strong>
+              <small>{t("landing.ocrHint")}</small>
             </span>
           </li>
         </ul>
@@ -163,9 +171,7 @@ function SetupForm({ onBack }: { onBack: () => void }) {
         <div className="auth-tools">
           <LanguageSwitch />
         </div>
-        <div className="brand auth-brand">
-          Support<span>KB</span>
-        </div>
+        <Brand className="auth-brand" />
         <h1>{t("setup.title")}</h1>
         <p className="gate-lead">{t("setup.lead")}</p>
         <label className="field">
@@ -285,9 +291,7 @@ function LoginForm({ onBack }: { onBack: () => void }) {
         <button type="button" className="gate-back" onClick={onBack}>
           {t("home")}
         </button>
-        <div className="brand">
-          Support<span>KB</span>
-        </div>
+        <Brand />
         <LanguageSwitch />
       </header>
       <div className="gate-body">
@@ -852,6 +856,14 @@ function MoreIcon() {
       <circle cx="12" cy="6" r="1.7" />
       <circle cx="12" cy="12" r="1.7" />
       <circle cx="12" cy="18" r="1.7" />
+    </svg>
+  );
+}
+
+function ScanIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 10h8M8 14h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   );
 }

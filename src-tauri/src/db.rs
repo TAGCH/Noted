@@ -1,10 +1,11 @@
 use crate::models::{Note, NoteSummary, SearchHit};
+use icu_segmenter::{options::WordBreakInvariantOptions, WordSegmenter};
 use rusqlite::{params, Connection};
 use std::path::Path;
 
 pub fn open_db(vault: &Path) -> Result<Connection, String> {
     let path = vault.join("_index.sqlite");
-    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    let conn = Connection::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     conn.execute_batch(
         r#"
         PRAGMA journal_mode=WAL;
@@ -224,6 +225,13 @@ pub fn search_notes(conn: &Connection, query: &str) -> Result<Vec<SearchHit>, St
             }
         }
     }
+    // เรียงให้โน้ตที่ตรงหลายคำหรือตรงชื่อเรื่องขึ้นก่อน
+    let scores: std::collections::HashMap<String, f32> = rank_notes_by_terms(conn, &terms)?
+        .into_iter()
+        .map(|(score, path)| (path, score))
+        .collect();
+    let score = |hit: &SearchHit| scores.get(&hit.path).copied().unwrap_or(0.0);
+    hits.sort_by(|a, b| score(b).total_cmp(&score(a)));
     hits.truncate(40);
     Ok(hits)
 }
@@ -310,19 +318,13 @@ fn is_thai(c: char) -> bool {
 
 pub fn is_weak_term(term: &str) -> bool {
     matches!(
-        term,
-        "แจ้ง"
-            | "ลูกค้า"
-            | "ครับ"
-            | "ค่ะ"
-            | "ไหม"
-            | "เลย"
-            | "หน่อย"
-            | "เข้าไม่ได้"
-            | "เข้าสู่ระบบ"
-            | "ไม่ได้"
-            | "ได้"
-            | "เว็บ"
+        term.to_lowercase().as_str(),
+        "ครับ" | "ค่ะ" | "คะ" | "นะ" | "ไหม" | "มั้ย" | "หรือ" | "เลย" | "หน่อย" | "ด้วย"
+            | "อะไร" | "ยังไง" | "อย่างไร" | "ที่ไหน" | "ไหน" | "เมื่อไหร่" | "เมื่อไร" | "ใคร" | "ทำไม" | "เท่าไหร่" | "เท่าไร" | "กี่"
+            | "ที่" | "ของ" | "ใน" | "กับ" | "และ" | "แล้ว" | "ว่า" | "คือ" | "เป็น" | "มี" | "ให้" | "ได้" | "ไม่" | "จะ" | "ไว้"
+            | "ฉัน" | "ผม" | "เรา" | "เคย" | "จด" | "โน้ต" | "บอก" | "ช่วย"
+            | "the" | "is" | "are" | "was" | "of" | "to" | "in" | "on" | "for" | "and" | "my" | "me" | "do" | "did"
+            | "what" | "when" | "where" | "who" | "how" | "note" | "notes"
     )
 }
 
@@ -338,49 +340,6 @@ fn drop_weak_terms(terms: &[String]) -> Vec<String> {
         strong
     }
 }
-
-const TH_WORDS: &[&str] = &[
-    "ชำระเงิน",
-    "ใบแจ้งหนี้",
-    "ใบเสร็จ",
-    "เข้าสู่ระบบ",
-    "เข้าไม่ได้",
-    "เนมเซิร์ฟเวอร์",
-    "โฮสติ้ง",
-    "เวิร์ดเพรส",
-    "เว็บไซต์",
-    "รหัสผ่าน",
-    "ต่ออายุ",
-    "หมดอายุ",
-    "สำรองข้อมูล",
-    "กู้คืน",
-    "โดเมน",
-    "ลูกค้า",
-    "ชำระ",
-    "จ่ายเงิน",
-    "แจ้ง",
-    "โอนเงิน",
-    "โอน",
-    "สลิป",
-    "อินวอยซ์",
-    "บิล",
-    "อีเมล",
-    "เมล",
-    "ดีเอ็นเอส",
-    "ปลั๊กอิน",
-    "สแปม",
-    "เด้ง",
-    "โควต้า",
-    "แบนด์วิดท์",
-    "ใบรับรอง",
-    "ติดตั้ง",
-    "อัปเดต",
-    "อัปเกรด",
-    "ลืม",
-    "ย้าย",
-    "ลบ",
-    "เว็บ",
-];
 
 pub fn query_terms(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -409,7 +368,7 @@ pub fn query_terms(raw: &str) -> Vec<String> {
             if !buf.is_empty() {
                 let token = std::mem::take(&mut buf);
                 if token.chars().any(is_thai) {
-                    for w in longest_match_thai(&token) {
+                    for w in thai_words(&token) {
                         push(w);
                     }
                 }
@@ -422,40 +381,21 @@ pub fn query_terms(raw: &str) -> Vec<String> {
     if !buf.is_empty() {
         let token = std::mem::take(&mut buf);
         if token.chars().any(is_thai) {
-            for w in longest_match_thai(&token) {
+            for w in thai_words(&token) {
                 push(w);
             }
         }
         push(token);
     }
 
-    let mut dict: Vec<&str> = TH_WORDS.to_vec();
-    dict.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
-    for w in dict {
-        if q.contains(w) {
-            push(w.to_string());
-        }
-    }
-
     out
 }
 
-fn longest_match_thai(run: &str) -> Vec<String> {
-    let mut dict: Vec<&str> = TH_WORDS.to_vec();
-    dict.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
-    let chars: Vec<char> = run.chars().collect();
-    let mut i = 0;
-    let mut found = Vec::new();
-    while i < chars.len() {
-        let remain: String = chars[i..].iter().collect();
-        if let Some(w) = dict.iter().copied().find(|w| remain.starts_with(w)) {
-            found.push(w.to_string());
-            i += w.chars().count();
-        } else {
-            i += 1;
-        }
-    }
-    found
+/// ภาษาไทยไม่เว้นวรรคระหว่างคำ จึงต้องตัดคำก่อนค้น
+fn thai_words(run: &str) -> Vec<String> {
+    let segmenter = WordSegmenter::new_auto(WordBreakInvariantOptions::default());
+    let breaks: Vec<usize> = segmenter.segment_str(run).collect();
+    breaks.windows(2).map(|w| run[w[0]..w[1]].to_string()).collect()
 }
 
 pub fn note_mtime(conn: &Connection, path: &str) -> Result<Option<i64>, String> {
@@ -526,13 +466,48 @@ pub fn get_mtime_for_path(conn: &Connection, path: &str) -> Result<i64, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::query_terms;
+    use super::*;
+
+    fn note(path: &str, title: &str, body: &str) -> Note {
+        Note {
+            path: path.into(),
+            slug: path.into(),
+            title: title.into(),
+            category: "Default".into(),
+            tags: vec![],
+            related: vec![],
+            updated: "2026-12-31".into(),
+            body: body.into(),
+        }
+    }
 
     #[test]
-    fn splits_thai_support_phrase() {
-        let terms = query_terms("ลูกค้าแจ้งชำระ");
-        assert!(terms.iter().any(|t| t == "ลูกค้า"));
-        assert!(terms.iter().any(|t| t == "ชำระ"));
-        assert!(terms.iter().any(|t| t == "แจ้ง"));
+    fn splits_everyday_thai_question() {
+        let terms = query_terms("รหัสผ่านไวไฟบ้านคืออะไร");
+        for word in ["รหัส", "บ้าน"] {
+            assert!(terms.iter().skip(1).any(|t| t.contains(word) && t.chars().count() < 12), "{terms:?}");
+        }
+        assert!(is_weak_term("อะไร") && is_weak_term("What"));
+    }
+
+    #[test]
+    fn finds_the_right_personal_note() {
+        let dir = std::env::temp_dir().join(format!("noted-db-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = open_db(&dir).unwrap();
+        replace_note(&conn, &note("a.md", "ของใช้ในบ้าน", "รหัสผ่านไวไฟ 12345678"), 1).unwrap();
+        replace_note(&conn, &note("b.md", "สูตรแกงเขียวหวาน", "กะทิ ไก่ มะเขือ"), 1).unwrap();
+        replace_note(&conn, &note("c.md", "Trip", "จองโรงแรมเชียงใหม่ วันที่ 5"), 1).unwrap();
+        for (query, want) in [
+            ("รหัสผ่านไวไฟบ้านคืออะไร", "a.md"),
+            ("แกงเขียวหวานใส่อะไรบ้าง", "b.md"),
+            ("จองโรงแรมที่ไหนไว้", "c.md"),
+            ("trip", "c.md"),
+        ] {
+            let hits = search_notes(&conn, query).unwrap();
+            assert_eq!(hits.first().map(|h| h.path.as_str()), Some(want), "{query}: {:?}", query_terms(query));
+        }
+        drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

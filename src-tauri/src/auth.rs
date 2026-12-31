@@ -89,6 +89,7 @@ impl From<&TrashedUser> for TrashedAccount {
     }
 }
 
+const PROFILE_KIND: &str = "noted-profile";
 const ACCOUNT_TRASH_DAYS: i64 = 7;
 
 #[derive(Serialize, Deserialize)]
@@ -260,7 +261,7 @@ fn check_password(password: &str) -> Result<(), String> {
 fn check_role(role: &str) -> Result<String, String> {
     match role {
         "admin" | "agent" => Ok(role.to_string()),
-        _ => Err("บทบาทต้องเป็น admin หรือ agent".into()),
+        _ => Err("บทบาทไม่ถูกต้อง".into()),
     }
 }
 
@@ -637,7 +638,7 @@ pub struct ProfileImport {
 pub fn profile_export_json(app: &AppHandle) -> Result<(String, usize), String> {
     let file = load_file(app)?;
     let json = serde_json::to_string_pretty(&ProfileBundle {
-        kind: "supportkb-profile",
+        kind: PROFILE_KIND,
         version: 1,
         password_required: file.password_required,
         users: &file.users,
@@ -654,8 +655,8 @@ pub fn import_profile(app: &AppHandle, state: &AuthState, raw: &str, token: &str
 /// Import profiles from the landing page. New usernames are added; matching usernames are updated.
 pub fn bootstrap_import_profile(app: &AppHandle, raw: &str) -> Result<ProfileImport, String> {
     let bundle: ProfileBundleIn = serde_json::from_str(raw).map_err(|_| "ไฟล์โปรไฟล์อ่านไม่ได้".to_string())?;
-    if bundle.kind != "supportkb-profile" || bundle.version != 1 {
-        return Err("ไม่ใช่ไฟล์โปรไฟล์ของ SupportKB".into());
+    if bundle.kind != PROFILE_KIND || bundle.version != 1 {
+        return Err("ไม่ใช่ไฟล์โปรไฟล์ของ Noted".into());
     }
     let incoming = validate_imported_users(bundle.users)?;
     let incoming_count = incoming.len();
@@ -693,8 +694,8 @@ fn apply_imported_profiles(
     token: Option<&str>,
 ) -> Result<ProfileImport, String> {
     let bundle: ProfileBundleIn = serde_json::from_str(raw).map_err(|_| "ไฟล์โปรไฟล์อ่านไม่ได้".to_string())?;
-    if bundle.kind != "supportkb-profile" || bundle.version != 1 {
-        return Err("ไม่ใช่ไฟล์โปรไฟล์ของ SupportKB".into());
+    if bundle.kind != PROFILE_KIND || bundle.version != 1 {
+        return Err("ไม่ใช่ไฟล์โปรไฟล์ของ Noted".into());
     }
     let users = validate_imported_users(bundle.users)?;
     let count = users.len();

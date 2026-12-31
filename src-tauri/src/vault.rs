@@ -4,7 +4,7 @@ use crate::models::{
     SaveNoteInput,
 };
 use crate::note_parse::{self, abs_note_path, category_dir, sanitize_category, slugify};
-use crate::seed::{self, SUPPORT_TEMPLATE};
+use crate::seed;
 use chrono::Local;
 use rusqlite::Connection;
 use std::fs;
@@ -14,7 +14,7 @@ use walkdir::WalkDir;
 
 pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir.join("config.json"))
 }
 
@@ -30,33 +30,68 @@ pub fn load_config(app: &AppHandle) -> AppConfig {
 
 pub fn save_config(app: &AppHandle, cfg: &AppConfig) -> Result<(), String> {
     let path = config_path(app)?;
-    fs::write(path, serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn ensure_dir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.iter().any(|existing| existing == &path) {
+        paths.push(path);
+    }
 }
 
 pub fn default_vault(app: &AppHandle) -> Result<PathBuf, String> {
-    let docs = app.path().document_dir().map_err(|e| e.to_string())?;
-    Ok(docs.join("SupportKB"))
+    let mut candidates = Vec::new();
+    if let Ok(docs) = app.path().document_dir() {
+        push_unique(&mut candidates, docs.join("Noted"));
+    }
+    if let Ok(home) = app.path().home_dir() {
+        push_unique(&mut candidates, home.join("Documents").join("Noted"));
+    }
+    if let Ok(local) = app.path().app_local_data_dir() {
+        push_unique(&mut candidates, local.join("vault"));
+    }
+    if candidates.is_empty() {
+        return Err("หาโฟลเดอร์สำหรับเก็บคลังไม่เจอ".into());
+    }
+
+    let mut errors = Vec::new();
+    for path in &candidates {
+        match ensure_dir(path) {
+            Ok(()) => return Ok(path.clone()),
+            Err(err) => errors.push(err),
+        }
+    }
+    Err(format!("สร้างโฟลเดอร์คลังไม่สำเร็จ\n{}", errors.join("\n")))
 }
 
 pub fn resolve_vault(app: &AppHandle) -> Result<PathBuf, String> {
     let cfg = load_config(app);
-    if let Some(p) = cfg.vault_path {
-        let path = PathBuf::from(p);
-        if path.exists() {
+    if let Some(saved) = cfg.vault_path {
+        let path = PathBuf::from(&saved);
+        if path.is_dir() || ensure_dir(&path).is_ok() {
             return Ok(path);
         }
     }
     let path = default_vault(app)?;
-    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     let mut cfg = load_config(app);
-    cfg.vault_path = Some(path.to_string_lossy().to_string());
-    save_config(app, &cfg)?;
+    let stored = path.to_string_lossy().to_string();
+    if cfg.vault_path.as_deref() != Some(stored.as_str()) {
+        cfg.vault_path = Some(stored);
+        save_config(app, &cfg)?;
+    }
     Ok(path)
 }
 
 pub fn ensure_vault_ready(vault: &Path) -> Result<(), String> {
-    fs::create_dir_all(vault).map_err(|e| e.to_string())?;
+    ensure_dir(vault)?;
     let has_md = WalkDir::new(vault)
         .into_iter()
         .filter_map(|e| e.ok())
@@ -119,7 +154,7 @@ pub fn rebuild_index(vault: &Path) -> Result<Connection, String> {
         if db::note_mtime(&conn, &rel).ok().flatten() == Some(mtime) {
             continue;
         }
-        let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let note = note_parse::parse_note(&raw, path, vault);
         db::replace_note(&conn, &note, mtime)?;
     }
@@ -230,11 +265,7 @@ pub fn save_note(vault: &Path, input: SaveNoteInput) -> Result<Note, String> {
         tags: input.tags,
         related: input.related,
         updated: Local::now().format("%Y-%m-%d").to_string(),
-        body: if input.body.trim().is_empty() {
-            SUPPORT_TEMPLATE.into()
-        } else {
-            input.body
-        },
+        body: input.body,
     };
     let abs = abs_note_path(vault, &dest_rel);
     fs::write(&abs, note_parse::serialize_note(&note)).map_err(|e| e.to_string())?;
@@ -275,10 +306,6 @@ pub fn read_note_file(vault: &Path, rel: &str) -> Result<Note, String> {
     let abs = abs_note_path(vault, rel);
     let raw = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
     Ok(note_parse::parse_note(&raw, &abs, vault))
-}
-
-pub fn template_body() -> String {
-    SUPPORT_TEMPLATE.to_string()
 }
 
 pub fn state_payload(vault: PathBuf, ollama: crate::models::OllamaStatus) -> Result<LibraryState, String> {

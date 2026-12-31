@@ -30,7 +30,6 @@ export const api = {
   createCategory: (name: string) => invoke<string>("create_category", { name }),
   deleteCategory: (name: string) => invoke<void>("delete_category", { name }),
   searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
-  supportTemplate: () => invoke<string>("support_template"),
   seedExamples: () => invoke<LibraryState>("seed_examples"),
   aiModelBoard: () => invoke<AiModelBoard>("ai_model_board"),
   setAiModel: (id: string) => invoke<string>("set_ai_model", { id }),

@@ -22,15 +22,15 @@ use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
 async fn load_library(app: AppHandle) -> Result<LibraryState, String> {
-    let vault = vault::resolve_vault(&app)?;
-    vault::ensure_vault_ready(&vault)?;
+    let vault = vault::resolve_vault(&app).map_err(|e| format!("เปิดคลังไม่ได้: {e}"))?;
+    vault::ensure_vault_ready(&vault).map_err(|e| format!("เตรียมคลังไม่ได้: {e}"))?;
     let _ = trash::purge_expired(&vault);
     let cfg = vault::load_config(&app);
     let ollama = ollama::status(cfg.chat_model.as_deref(), cfg.embed_model.as_deref()).await;
     if let Some(model) = ollama.embed_model.clone() {
         let _ = ollama::index_embeddings(&vault, &model).await;
     }
-    vault::state_payload(vault, ollama)
+    vault::state_payload(vault, ollama).map_err(|e| format!("โหลดดัชนีไม่ได้: {e}"))
 }
 
 #[tauri::command]
@@ -40,7 +40,7 @@ async fn pick_vault(app: AppHandle) -> Result<LibraryState, String> {
         app_dialog
             .dialog()
             .file()
-            .set_title("เลือกโฟลเดอร์คลังความรู้")
+            .set_title("เลือกโฟลเดอร์คลังโน้ต")
             .blocking_pick_folder()
     })
     .await
@@ -102,11 +102,6 @@ fn search_notes(app: AppHandle, query: String) -> Result<Vec<SearchHit>, String>
 }
 
 #[tauri::command]
-fn support_template() -> String {
-    vault::template_body()
-}
-
-#[tauri::command]
 async fn seed_examples(app: AppHandle) -> Result<LibraryState, String> {
     let vault = vault::resolve_vault(&app)?;
     vault::seed_examples(&vault)?;
@@ -157,42 +152,6 @@ fn force_thai_text(text: &str) -> String {
     "โมเดลตอบผิดภาษา กรุณาพิมพ์คำถามอีกครั้งเป็นภาษาไทย".into()
 }
 
-fn topic_group(text: &str) -> Option<&'static str> {
-    let q = text.to_lowercase();
-    let groups: &[(&str, &[&str])] = &[
-        ("wp", &["wordpress", "เวิร์ดเพรส", "wp-admin"]),
-        ("pay", &["invoice", "ชำระ", "สลิป", "billing", "payment"]),
-        ("domain", &["โดเมน", "domain"]),
-        ("mail", &["อีเมล", "email", "เมล", "spf", "dkim"]),
-        ("ssl", &["ssl", "https", "ใบรับรอง"]),
-        ("host", &["โฮสติ้ง", "hosting", "vps"]),
-        ("dns", &["dns", "ดีเอ็นเอส", "เนมเซิร์ฟเวอร์"]),
-        ("tpl", &["template", "เทมเพลต"]),
-    ];
-    groups
-        .iter()
-        .find(|(_, keys)| keys.iter().any(|k| q.contains(k)))
-        .map(|(id, _)| *id)
-}
-
-fn topic_shifted(messages: &[ChatTurn]) -> bool {
-    let users: Vec<&str> = messages
-        .iter()
-        .filter(|m| m.role == "user")
-        .map(|m| m.content.as_str())
-        .collect();
-    if users.len() < 2 {
-        return false;
-    }
-    match (
-        topic_group(users[users.len() - 2]),
-        topic_group(users[users.len() - 1]),
-    ) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    }
-}
-
 fn retrieval_query(messages: &[ChatTurn]) -> String {
     let users: Vec<&str> = messages
         .iter()
@@ -202,42 +161,16 @@ fn retrieval_query(messages: &[ChatTurn]) -> String {
     let Some(latest) = users.last().copied() else {
         return String::new();
     };
-    if users.len() == 1 || has_topic_keyword(latest) || !looks_like_followup(latest) {
+    if users.len() == 1 || !looks_like_followup(latest) {
         return latest.to_string();
     }
     let start = users.len().saturating_sub(2);
     users[start..].join("\n")
 }
 
-fn has_topic_keyword(text: &str) -> bool {
-    let q = text.to_lowercase();
-    [
-        "wordpress",
-        "เวิร์ดเพรส",
-        "wp-admin",
-        "invoice",
-        "ชำระ",
-        "โดเมน",
-        "domain",
-        "email",
-        "อีเมล",
-        "ssl",
-        "hosting",
-        "โฮสติ้ง",
-        "vps",
-        "dns",
-        "เมล",
-        "สลิป",
-        "template",
-        "เทมเพลต",
-    ]
-    .iter()
-    .any(|k| q.contains(k))
-}
-
 fn looks_like_followup(text: &str) -> bool {
     let t = text.trim();
-    if t.chars().count() <= 18 {
+    if t.chars().count() <= 10 {
         return true;
     }
     [
@@ -301,11 +234,7 @@ async fn chat_case(app: AppHandle, messages: Vec<ChatTurn>) -> Result<AskResult,
             .iter()
             .filter(|m| m.role == "user" || m.role == "assistant")
             .collect();
-        let start = if topic_shifted(&messages) {
-            hist.iter().rposition(|m| m.role == "user").unwrap_or(0)
-        } else {
-            hist.len().saturating_sub(16)
-        };
+        let start = hist.len().saturating_sub(16);
         for (i, m) in hist[start..].iter().enumerate() {
             let role = if m.role == "assistant" {
                 "assistant"
@@ -343,7 +272,7 @@ async fn chat_case(app: AppHandle, messages: Vec<ChatTurn>) -> Result<AskResult,
             }
             Err(err) => Ok(AskResult {
                 answer: if related.is_empty() {
-                    format!("เรียกโมเดลไม่สำเร็จ และยังไม่พบบทความที่เกี่ยวข้อง\n\n{err}")
+                    format!("เรียกโมเดลไม่สำเร็จ และยังไม่พบโน้ตที่เกี่ยวข้อง\n\n{err}")
                 } else {
                     format!(
                         "เรียกโมเดลไม่สำเร็จ จึงแสดงเฉพาะหน้าที่เกี่ยวข้อง\n\n{err}"
@@ -358,7 +287,7 @@ async fn chat_case(app: AppHandle, messages: Vec<ChatTurn>) -> Result<AskResult,
     } else if related.is_empty() {
         Ok(AskResult {
             answer: format!(
-                "{}\n\nยังไม่พบบทความที่เกี่ยวข้องในคลัง — ลองค้นคำอื่น หรือเพิ่มโพสต์ในหมวดที่ถูก",
+                "{}\n\nยังไม่พบโน้ตที่เกี่ยวข้องในคลัง — ลองค้นคำอื่น หรือจดโน้ตเรื่องนี้เพิ่ม",
                 status.message
             ),
             related,
@@ -503,10 +432,10 @@ async fn export_note(app: AppHandle, input: ExportNoteInput) -> Result<export_no
     };
     let note = input.to_note();
     if note.path.trim().is_empty() {
-        return Err("ไม่พบโพสต์ที่จะส่งออก".into());
+        return Err("ไม่พบโน้ตที่จะส่งออก".into());
     }
     if note.title.trim().is_empty() {
-        return Err("โพสต์นี้ยังไม่มีหัวข้อ".into());
+        return Err("โน้ตนี้ยังไม่มีหัวข้อ".into());
     }
     let vault = vault::resolve_vault(&app)?;
     let file_name = export_note::safe_download_name(&note.title, ext);
@@ -550,7 +479,7 @@ async fn export_content(
 ) -> Result<transfer::TransferResult, String> {
     auth::require_admin_token(&app, &state, &token)?;
     let title = if is_english(lang.as_deref()) { "Export content" } else { "ส่งออกเนื้อหา" };
-    let Some(path) = pick_save_path(app.clone(), title, "supportkb-content.zip", "zip").await? else {
+    let Some(path) = pick_save_path(app.clone(), title, "noted-content.zip", "zip").await? else {
         return Ok(transfer::TransferResult::cancelled());
     };
     let count = transfer::write_content_zip(&app, &path)?;
@@ -572,7 +501,7 @@ async fn export_profile(
 ) -> Result<transfer::TransferResult, String> {
     auth::require_admin_token(&app, &state, &token)?;
     let title = if is_english(lang.as_deref()) { "Export profiles" } else { "ส่งออกโปรไฟล์" };
-    let Some(path) = pick_save_path(app.clone(), title, "supportkb-profile.json", "json").await? else {
+    let Some(path) = pick_save_path(app.clone(), title, "noted-profile.json", "json").await? else {
         return Ok(transfer::TransferResult::cancelled());
     };
     let (json, count) = auth::profile_export_json(&app)?;
@@ -655,7 +584,7 @@ async fn pick_open_path(app: AppHandle, title: &str) -> Result<Option<PathBuf>, 
         app.dialog()
             .file()
             .set_title(&title)
-            .add_filter("SupportKB", &["zip", "json"])
+            .add_filter("Noted", &["zip", "json"])
             .blocking_pick_file()
     })
     .await
@@ -761,7 +690,6 @@ pub fn run() {
             create_category,
             delete_category,
             search_notes,
-            support_template,
             seed_examples,
             ask_case,
             chat_case,
@@ -806,7 +734,6 @@ pub fn run() {
             pull_ai_model
         ])
         .setup(|app| {
-            let _ = app.path().app_config_dir();
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_theme(Some(tauri::Theme::Dark));
                 #[cfg(windows)]
@@ -815,5 +742,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running SupportKB");
+        .expect("error while running Noted");
 }
