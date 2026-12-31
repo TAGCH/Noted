@@ -3,6 +3,7 @@ use crate::models::Note;
 use crate::note_parse::{self, abs_note_path, category_dir, sanitize_category, slugify};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -54,7 +55,80 @@ fn apply_path_remap(vault: &Path, from: &str, to: &str) -> Result<(), String> {
     let mut stars = load_stars(vault);
     stars.notes = remap_prefix(&stars.notes, from, to);
     stars.categories = remap_prefix(&stars.categories, from, to);
-    save_stars(vault, &stars)
+    save_stars(vault, &stars)?;
+    remap_category_colors(vault, from, to)
+}
+
+pub type CategoryColors = BTreeMap<String, String>;
+
+fn colors_path(vault: &Path) -> PathBuf {
+    vault.join("_category_colors.json")
+}
+
+pub fn load_category_colors(vault: &Path) -> CategoryColors {
+    fs::read_to_string(colors_path(vault))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_category_colors(vault: &Path, colors: &CategoryColors) -> Result<(), String> {
+    fs::write(
+        colors_path(vault),
+        serde_json::to_string_pretty(colors).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn remap_category_colors(vault: &Path, from: &str, to: &str) -> Result<(), String> {
+    let colors = load_category_colors(vault);
+    if colors.is_empty() {
+        return Ok(());
+    }
+    let prefix = format!("{from}/");
+    let remapped = colors
+        .into_iter()
+        .map(|(path, color)| {
+            if path == from {
+                (to.to_string(), color)
+            } else if let Some(rest) = path.strip_prefix(&prefix) {
+                (format!("{to}/{rest}"), color)
+            } else {
+                (path, color)
+            }
+        })
+        .collect();
+    save_category_colors(vault, &remapped)
+}
+
+fn normalize_hex(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("สีหมวดต้องเป็นรหัส #RRGGBB".into());
+    }
+    Ok(format!("#{}", hex.to_ascii_lowercase()))
+}
+
+pub fn set_category_color(vault: &Path, name: &str, color: Option<String>) -> Result<String, String> {
+    let name = sanitize_category(name);
+    if name.is_empty() {
+        return Err("ชื่อหมวดไม่ถูกต้อง".into());
+    }
+    let mut colors = load_category_colors(vault);
+    match color.filter(|c| !c.trim().is_empty()) {
+        Some(raw) => {
+            let hex = normalize_hex(&raw)?;
+            colors.insert(name, hex.clone());
+            save_category_colors(vault, &colors)?;
+            Ok(hex)
+        }
+        None => {
+            colors.remove(&name);
+            save_category_colors(vault, &colors)?;
+            Ok(String::new())
+        }
+    }
 }
 
 pub fn toggle_star_note(vault: &Path, path: &str) -> Result<bool, String> {
@@ -214,11 +288,11 @@ fn relocate_category(vault: &Path, from: &str, to: &str) -> Result<String, Strin
 pub fn rename_note(vault: &Path, path: &str, new_title: &str) -> Result<Note, String> {
     let title = new_title.trim();
     if title.is_empty() {
-        return Err("ชื่อโพสต์ว่างไม่ได้".into());
+        return Err("ชื่อโน้ตว่างไม่ได้".into());
     }
     let abs = abs_note_path(vault, path);
     if !abs.exists() {
-        return Err("ไม่พบบทความนี้".into());
+        return Err("ไม่พบโน้ตนี้".into());
     }
     let raw = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
     let mut note = note_parse::parse_note(&raw, &abs, vault);
@@ -265,7 +339,7 @@ pub fn move_note(vault: &Path, path: &str, new_category: &str) -> Result<Note, S
     let category = sanitize_category(new_category);
     let abs = abs_note_path(vault, path);
     if !abs.exists() {
-        return Err("ไม่พบบทความนี้".into());
+        return Err("ไม่พบโน้ตนี้".into());
     }
     let raw = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
     let mut note = note_parse::parse_note(&raw, &abs, vault);

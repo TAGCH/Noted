@@ -1,12 +1,12 @@
 [package]
-name = "supportkb"
+name = "noted"
 version = "0.1.0"
-description = "Desktop knowledge base for Technical Support manuals"
-authors = ["SupportKB"]
+description = "Personal notes with on-device AI answers and OCR"
+authors = ["TAGCH"]
 edition = "2021"
 
 [lib]
-name = "supportkb_lib"
+name = "noted_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -26,3 +26,4 @@ walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 argon2 = "0.5"
 rand = "0.8"
+icu_segmenter = "2"

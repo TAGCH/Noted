@@ -4,15 +4,18 @@ import { useAuth } from "./authContext";
 import type { LibraryState, Note, NoteExportFormat, NoteSummary, SearchHit, TrashItem } from "./types";
 import { buildCategoryTree, inCategory, type CatNode } from "./categoryTree";
 import { ContextMenu, type ContextItem } from "./ContextMenu";
-import { FolderTree } from "./FolderTree";
+import { CategoryColorPicker, FolderTree } from "./FolderTree";
 import { ChatPage } from "./ChatPage";
 import { beginDrag, endDrag, readDrag } from "./dnd";
 import { ReaderPane, emptyPane, isPaneDirty, paneFromNote, type PaneState } from "./ReaderPane";
+import { ModelsPage } from "./ModelsPage";
+import { OllamaGuidePage } from "./OllamaGuidePage";
 import { SettingsPage } from "./SettingsPage";
+import { Brand } from "./Brand";
 import { LanguageSwitch, localizeBackend, roleName, useI18n } from "./i18n";
 import { Sash, clamp, useStoredBool, useStoredNumber } from "./splitter";
 
-type AppView = "library" | "chat" | "settings";
+type AppView = "library" | "chat" | "models" | "ollama" | "settings";
 
 function splitList(raw: string): string[] {
   return raw
@@ -79,9 +82,10 @@ export default function App() {
   const closeCtx = useCallback(() => setCtx(null), []);
   const bodyRef0 = useRef<HTMLTextAreaElement>(null);
   const bodyRef1 = useRef<HTMLTextAreaElement>(null);
-  const [sidebarW, setSidebarW] = useStoredNumber("skb-sidebar-w", 260, 180, 480);
-  const [listW, setListW] = useStoredNumber("skb-list-w", 300, 180, 520);
-  const [splitRatio, setSplitRatio] = useStoredNumber("skb-split-ratio", 0.5, 0.22, 0.78);
+  const [sidebarW, setSidebarW] = useStoredNumber("noted-sidebar-w", 260, 180, 480);
+  const [listW, setListW] = useStoredNumber("noted-list-w", 300, 180, 520);
+  const [splitRatio, setSplitRatio] = useStoredNumber("noted-split-ratio", 0.5, 0.22, 0.78);
+  const [colorPicker, setColorPicker] = useState<{ path: string; x: number; y: number } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const editorsRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -103,7 +107,7 @@ export default function App() {
     submitLabel?: string;
     onSubmit: (value: string) => Promise<void>;
   } | null>(null);
-  const [autoSave, setAutoSave] = useStoredBool("skb-autosave", false);
+  const [autoSave, setAutoSave] = useStoredBool("noted-autosave", false);
   const effectiveAutoSave = allowAutosave && autoSave;
   const [unsaved, setUnsaved] = useState<{
     titles: string[];
@@ -132,7 +136,7 @@ export default function App() {
   }, [darkTheme]);
 
   useEffect(() => {
-    if (view === "chat" && !allowChat) setView("library");
+    if ((view === "chat" || view === "models" || view === "ollama") && !allowChat) setView("library");
   }, [view, allowChat]);
 
   useEffect(() => {
@@ -313,6 +317,11 @@ export default function App() {
   );
   const starredNotes = useMemo(() => new Set(lib?.starred_notes ?? []), [lib]);
   const starredCats = useMemo(() => new Set(lib?.starred_categories ?? []), [lib]);
+  const categoryColors = lib?.category_colors ?? {};
+
+  function setCategoryColor(path: string, color: string | null) {
+    api.setCategoryColor(path, color).then(() => refresh()).catch((e) => setError(String(e)));
+  }
 
   const visibleNotes: NoteSummary[] = useMemo(() => {
     if (!lib) return [];
@@ -699,10 +708,6 @@ export default function App() {
     api.toggleStarNote(path).then(() => refresh()).catch((e) => setError(String(e)));
   }
 
-  function toggleCategoryStar(path: string) {
-    api.toggleStarCategory(path).then(() => refresh()).catch((e) => setError(String(e)));
-  }
-
   function openMenu(event: ReactMouseEvent, items: ContextItem[]) {
     event.preventDefault();
     event.stopPropagation();
@@ -757,8 +762,8 @@ export default function App() {
       { kind: "item", label: t("moveCat"), onSelect: () => askMoveCategoryPath(node.path) },
       {
         kind: "item",
-        label: starredCats.has(node.path) ? t("unstar") : t("star"),
-        onSelect: () => toggleCategoryStar(node.path),
+        label: t("cat.color"),
+        onSelect: () => setColorPicker({ path: node.path, x: event.clientX, y: event.clientY }),
       },
     ];
     if (node.children.length > 0) {
@@ -856,12 +861,12 @@ export default function App() {
 
   function goView(next: AppView) {
     if (next === view) return;
-    if (next === "chat" && !allowChat) return;
-    if (next === "chat" || next === "settings") {
-      void requestLeave([0, 1], () => setView(next));
+    if ((next === "chat" || next === "models" || next === "ollama") && !allowChat) return;
+    if (next === "library") {
+      setView("library");
       return;
     }
-    setView("library");
+    void requestLeave([0, 1], () => setView(next));
   }
 
   if (!lib) {
@@ -874,11 +879,9 @@ export default function App() {
   }
 
   return (
-    <div className={`app${view === "chat" ? " chat-mode" : ""}${view === "settings" ? " settings-mode" : ""}`}>
+    <div className={`app${view === "chat" ? " chat-mode" : ""}${view === "settings" || view === "models" || view === "ollama" ? " settings-mode" : ""}`}>
       <header className="topbar">
-        <div className="brand">
-          Support<span>KB</span>
-        </div>
+        <Brand />
         <div className="view-tabs">
           <button
             type="button"
@@ -894,6 +897,24 @@ export default function App() {
               onClick={() => goView("chat")}
             >
               {t("nav.chat")}
+            </button>
+          )}
+          {allowChat && (
+            <button
+              type="button"
+              className={view === "models" ? "tab on" : "tab"}
+              onClick={() => goView("models")}
+            >
+              {t("nav.models")}
+            </button>
+          )}
+          {allowChat && (
+            <button
+              type="button"
+              className={view === "ollama" ? "tab on" : "tab"}
+              onClick={() => goView("ollama")}
+            >
+              {t("nav.ollama")}
             </button>
           )}
           <button
@@ -924,13 +945,20 @@ export default function App() {
               setCategory("all");
             }}
           />
-        ) : view === "chat" ? (
-          <div className="chat-top-hint">{t("hint.chat")}</div>
         ) : (
-          <div className="chat-top-hint">{t("hint.settings")}</div>
+          <div className="chat-top-hint">
+            {view === "chat"
+              ? t("hint.chat")
+              : view === "models"
+                ? t("hint.models")
+                : view === "ollama"
+                  ? t("hint.ollama")
+                  : t("hint.settings")}
+          </div>
         )}
-        <LanguageSwitch />
-        {user && (
+        <div className="topbar-end">
+          <LanguageSwitch />
+          {user && (
           <div className="user-menu">
             <button
               type="button"
@@ -969,7 +997,8 @@ export default function App() {
               </div>
             )}
           </div>
-        )}
+          )}
+        </div>
       </header>
 
       <div className="workspace" ref={workspaceRef}>
@@ -1037,6 +1066,7 @@ export default function App() {
           selected={hits ? "" : category}
           expanded={expanded}
           starred={starredCats}
+          colors={categoryColors}
           onSelect={(path) => {
             setCategory(path);
             setSearch("");
@@ -1049,47 +1079,38 @@ export default function App() {
           onStar={(path) => {
             api.toggleStarCategory(path).then(() => refresh()).catch((e) => setError(String(e)));
           }}
+          onColor={setCategoryColor}
           onDropNote={(notePath, dest) => dropNote(notePath, dest)}
           onDropCategory={(from, parent) => dropCategory(from, parent)}
           onContextMenu={openCategoryMenu}
         />
         <div className="side-actions">
-          <div className="side-group">
-            <span className="side-label">{t("side.create")}</span>
+          <div className="side-grid">
             <button className="secondary" onClick={() => beginNewPost()}>
-              {t("newPost")}
+              {t("side.post")}
             </button>
             <button className="secondary" onClick={() => beginNewCategory(category === "all" ? "" : category)}>
-              {category === "all" ? t("newCat") : t("newSubcat")}
+              {category === "all" ? t("side.cat") : t("side.subcat")}
             </button>
-          </div>
-          {category !== "all" && (
-            <div className="side-group">
-              <span className="side-label">{t("side.this")}</span>
-              <button className="secondary" onClick={() => askRenameCategoryPath(category)}>
-                {t("renameCatBtn")}
-              </button>
-              <button className="secondary" onClick={() => askMoveCategoryPath(category)}>
-                {t("moveCatBtn")}
-              </button>
-              <button
-                className="secondary"
-                onClick={() => {
-                  api.toggleStarCategory(category).then(() => refresh()).catch((e) => setError(String(e)));
-                }}
-              >
-                {starredCats.has(category) ? t("unstarCat") : t("starCat")}
-              </button>
-              <button className="danger" onClick={() => removeCategoryPath(category)}>
-                {t("deleteThisCat")}
-              </button>
-            </div>
-          )}
-          <div className="side-group">
-            <span className="side-label">{t("side.system")}</span>
-            <button className="ghost" onClick={() => openTrash().catch((e) => setError(String(e)))}>
+            {category !== "all" && (
+              <>
+                <button className="secondary" onClick={() => askRenameCategoryPath(category)}>
+                  {t("rename")}
+                </button>
+                <button className="secondary" onClick={() => askMoveCategoryPath(category)}>
+                  {t("move")}
+                </button>
+                <button className="danger side-span" onClick={() => removeCategoryPath(category)}>
+                  {t("deleteCat")}
+                </button>
+              </>
+            )}
+            <button className="danger side-span" onClick={() => openTrash().catch((e) => setError(String(e)))}>
               {t("trash")}{lib.trash_count ? ` (${lib.trash_count})` : ""}
             </button>
+          </div>
+          {(isAdmin || allowSeed) && (
+          <div className="side-links">
             {isAdmin && (
               <button className="ghost" onClick={() => api.pickVault().then(refresh)}>
                 {t("pickVault")}
@@ -1101,6 +1122,7 @@ export default function App() {
               </button>
             )}
           </div>
+          )}
         </div>
         <div className={`status ${lib.ollama.reachable ? "ok" : "bad"}`}>{localizeBackend(lib.ollama.message)}</div>
         {lib.ollama.chat_model && (
@@ -1124,7 +1146,26 @@ export default function App() {
         ollama={lib.ollama}
         allowOcr={allowOcr}
         onOpenNote={(path) => openNoteFromChat(path).catch((e) => setError(String(e)))}
+        onOpenOllamaGuide={() => goView("ollama")}
       />
+      {allowChat && (
+        <ModelsPage
+          hidden={view !== "models"}
+          onChanged={() => {
+            refresh().catch((e) => setError(String(e)));
+          }}
+          onOpenGuide={() => goView("ollama")}
+        />
+      )}
+      {allowChat && (
+        <OllamaGuidePage
+          hidden={view !== "ollama"}
+          reachable={lib.ollama.reachable}
+          message={lib.ollama.message}
+          onRecheck={() => refresh()}
+          onOpenModels={() => goView("models")}
+        />
+      )}
       <SettingsPage
         hidden={view !== "settings"}
         onContentImported={() => {
@@ -1381,13 +1422,12 @@ export default function App() {
           defaultCategory={newPostCategory}
           onClose={() => setNewPostCategory(null)}
           onCreate={async (title, cat) => {
-            const body = await api.supportTemplate();
             const saved = await api.saveNote({
               title,
               category: cat,
               tags: [],
               related: [],
-              body,
+              body: "",
             });
             await refresh();
             setSearch("");
@@ -1650,6 +1690,18 @@ export default function App() {
         </div>
       )}
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onClose={closeCtx} />}
+      {colorPicker && (
+        <CategoryColorPicker
+          x={colorPicker.x}
+          y={colorPicker.y}
+          value={categoryColors[colorPicker.path]}
+          onChange={(color) => {
+            setCategoryColor(colorPicker.path, color);
+            setColorPicker(null);
+          }}
+          onClose={() => setColorPicker(null)}
+        />
+      )}
     </div>
   );
 }
@@ -1837,7 +1889,7 @@ function NewPostDialog({
       >
         <h2>{t("newPost")}</h2>
         <label className="field">
-          {t("caseTitle")}
+          {t("noteTitle")}
           <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
         </label>
         <label className="field">
@@ -1851,7 +1903,7 @@ function NewPostDialog({
         </label>
         <div className="toolbar">
           <button type="submit" disabled={busy}>
-            {t("createTemplate")}
+            {t("createNote")}
           </button>
           <button type="button" className="secondary" onClick={onClose}>
             {t("cancel")}

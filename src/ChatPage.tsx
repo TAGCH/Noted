@@ -35,11 +35,13 @@ export function ChatPage({
   onOpenNote,
   hidden,
   allowOcr = true,
+  onOpenOllamaGuide,
 }: {
   ollama: OllamaStatus;
   onOpenNote: (path: string) => void;
   hidden?: boolean;
   allowOcr?: boolean;
+  onOpenOllamaGuide?: () => void;
 }) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Bubble[]>([]);
@@ -221,6 +223,16 @@ export function ChatPage({
           <div className="chat-empty">
             <p>{t("chat.empty")}</p>
             <p className="meta">{t("chat.emptyMeta")}</p>
+            {!ollama.reachable && (
+              <>
+                <p className="settings-error">{t("chat.needOllama")}</p>
+                {onOpenOllamaGuide && (
+                  <button type="button" className="secondary" onClick={onOpenOllamaGuide}>
+                    {t("chat.openGuide")}
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
         {messages.map((m, i) => (

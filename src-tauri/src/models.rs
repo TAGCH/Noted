@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FrontMatter {
@@ -47,6 +48,8 @@ pub struct LibraryState {
     pub trash_count: usize,
     pub starred_notes: Vec<String>,
     pub starred_categories: Vec<String>,
+    #[serde(default)]
+    pub category_colors: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

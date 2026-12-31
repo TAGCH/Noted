@@ -12,16 +12,19 @@ function getWorker(langs: string) {
   let pending = workers.get(langs);
   if (!pending) {
     pending = createWorker(langs, 1, {
+      workerPath: new URL("tesseract/worker.min.js", window.location.href).href,
+      corePath: new URL("tesseract/tesseract-core-simd-lstm.wasm.js", window.location.href).href,
+      workerBlobURL: false,
       langPath: "https://tessdata.projectnaptha.com/4.0.0_best",
       gzip: true,
-      cacheMethod: localStorage.getItem("supportkb-ocr-best") === "1" ? "write" : "refresh",
+      cacheMethod: localStorage.getItem("noted-ocr-best") === "1" ? "write" : "refresh",
       logger: (m) => {
         const label = ocrStatusLabel(m.status);
         lastLogger?.(label, m.progress ?? 0);
       },
     })
       .then((worker) => {
-        localStorage.setItem("supportkb-ocr-best", "1");
+        localStorage.setItem("noted-ocr-best", "1");
         return worker;
       })
       .catch((err) => {

@@ -10,6 +10,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::auth::{self, AuthState, ProfileImport};
 use crate::vault;
 
+const CONTENT_KIND: &str = "noted-content";
+
 #[derive(serde::Serialize)]
 pub struct TransferResult {
     pub cancelled: bool,
@@ -48,7 +50,8 @@ pub fn write_content_zip(app: &AppHandle, dest: &Path) -> Result<usize, String> 
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     zip.start_file("manifest.json", options)
         .map_err(|e| e.to_string())?;
-    zip.write_all(br#"{"kind":"supportkb-content","version":1}"#)
+    let manifest = serde_json::json!({ "kind": CONTENT_KIND, "version": 1 });
+    zip.write_all(manifest.to_string().as_bytes())
         .map_err(|e| e.to_string())?;
 
     let mut count = 0;
@@ -92,8 +95,8 @@ pub fn import_content_zip(app: &AppHandle, src: &Path) -> Result<usize, String> 
             let kind = serde_json::from_str::<serde_json::Value>(&raw)
                 .ok()
                 .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_string));
-            if kind.as_deref() != Some("supportkb-content") {
-                return Err("ไม่ใช่ไฟล์เนื้อหาของ SupportKB".into());
+            if kind.as_deref() != Some(CONTENT_KIND) {
+                return Err("ไม่ใช่ไฟล์เนื้อหาของ Noted".into());
             }
             found_manifest = true;
             continue;
@@ -106,7 +109,7 @@ pub fn import_content_zip(app: &AppHandle, src: &Path) -> Result<usize, String> 
         files.push((enclosed, bytes));
     }
     if !found_manifest {
-        return Err("ไม่ใช่ไฟล์เนื้อหาของ SupportKB".into());
+        return Err("ไม่ใช่ไฟล์เนื้อหาของ Noted".into());
     }
     for (rel, bytes) in &files {
         let dest = vault.join(rel);
@@ -144,6 +147,26 @@ pub fn import_any(app: &AppHandle, state: &AuthState, src: &Path, token: &str) -
         ));
     }
     Err("เลือกไฟล์ .zip ของเนื้อหา หรือ .json ของโปรไฟล์".into())
+}
+
+pub fn bootstrap_import_profile(app: &AppHandle, src: &Path) -> Result<TransferResult, String> {
+    let ext = src
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "json" {
+        return Err("เลือกไฟล์ .json ของโปรไฟล์".into());
+    }
+    let raw = fs::read_to_string(src).map_err(|e| e.to_string())?;
+    let imported: ProfileImport = auth::bootstrap_import_profile(app, &raw)?;
+    Ok(TransferResult {
+        cancelled: false,
+        message: format!("นำเข้าโปรไฟล์ {} บัญชีแล้ว", imported.count),
+        kind: "profile".into(),
+        still_signed_in: false,
+        user: None,
+    })
 }
 
 fn skip_content_path(name: &str) -> bool {

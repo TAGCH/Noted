@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getLang } from "./i18n";
 import type {
+  AiModelBoard,
   AskResult,
   AttachedImage,
   AuthStatus,
@@ -14,6 +15,7 @@ import type {
   SaveNoteInput,
   SearchHit,
   TrashItem,
+  TrashedAccount,
   ExportNoteResult,
   NoteExportFormat,
   TransferResult,
@@ -28,8 +30,10 @@ export const api = {
   createCategory: (name: string) => invoke<string>("create_category", { name }),
   deleteCategory: (name: string) => invoke<void>("delete_category", { name }),
   searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
-  supportTemplate: () => invoke<string>("support_template"),
   seedExamples: () => invoke<LibraryState>("seed_examples"),
+  aiModelBoard: () => invoke<AiModelBoard>("ai_model_board"),
+  setAiModel: (id: string) => invoke<string>("set_ai_model", { id }),
+  pullAiModel: (id: string) => invoke<string>("pull_ai_model", { id }),
   askCase: (query: string) => invoke<AskResult>("ask_case", { query }),
   chatCase: (messages: ChatTurn[]) => invoke<AskResult>("chat_case", { messages }),
   pickAttachImage: (category: string, notePath?: string | null) =>
@@ -68,6 +72,8 @@ export const api = {
   moveNote: (path: string, category: string) => invoke<Note>("move_note", { path, category }),
   toggleStarNote: (path: string) => invoke<boolean>("toggle_star_note", { path }),
   toggleStarCategory: (name: string) => invoke<boolean>("toggle_star_category", { name }),
+  setCategoryColor: (name: string, color?: string | null) =>
+    invoke<string>("set_category_color", { name, color: color ?? null }),
   authStatus: (token?: string | null) =>
     invoke<AuthStatus>("auth_status", { token: token ?? null }),
   setupAdmin: (username: string, displayName: string, password: string) =>
@@ -79,6 +85,34 @@ export const api = {
     }),
   login: (username: string, password: string) => invoke<LoginResult>("login", { username, password }),
   listLoginAccounts: () => invoke<LoginDirectory>("list_login_accounts"),
+  updateLoginAccount: (accountId: string, displayName: string, password: string) =>
+    invoke<LoginAccount>("update_login_account", {
+      accountId,
+      account_id: accountId,
+      displayName,
+      display_name: displayName,
+      password,
+    }),
+  trashLoginAccount: (accountId: string, password: string) =>
+    invoke<void>("trash_login_account", {
+      accountId,
+      account_id: accountId,
+      password,
+    }),
+  listTrashedAccounts: () => invoke<TrashedAccount[]>("list_trashed_accounts"),
+  restoreTrashedAccount: (accountId: string) =>
+    invoke<LoginAccount>("restore_trashed_account", {
+      accountId,
+      account_id: accountId,
+    }),
+  purgeTrashedAccount: (accountId: string) =>
+    invoke<void>("purge_trashed_account", {
+      accountId,
+      account_id: accountId,
+    }),
+  emptyAccountTrash: () => invoke<number>("empty_account_trash"),
+  bootstrapImportProfile: () =>
+    invoke<TransferResult>("bootstrap_import_profile", { lang: getLang() }),
   setPasswordRequired: (token: string, required: boolean) =>
     invoke<boolean>("set_password_required", { token, required }),
   exportNote: (input: {

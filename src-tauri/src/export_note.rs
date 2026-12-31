@@ -132,7 +132,7 @@ pub fn safe_download_name(title: &str, ext: &str) -> String {
         }
     }
     let name = name.trim().trim_matches(|c: char| c == '.' || c == '-' || c == ' ');
-    let stem: String = if name.is_empty() { "post".into() } else { name.chars().take(80).collect() };
+    let stem: String = if name.is_empty() { "note".into() } else { name.chars().take(80).collect() };
     format!("{stem}.{ext}")
 }
 
@@ -578,6 +578,6 @@ mod tests {
     #[test]
     fn download_name_keeps_thai() {
         assert_eq!(safe_download_name("หน้าขาว: WSOD", "doc"), "หน้าขาว-WSOD.doc");
-        assert_eq!(safe_download_name("   ", "md"), "post.md");
+        assert_eq!(safe_download_name("   ", "md"), "note.md");
     }
 }
