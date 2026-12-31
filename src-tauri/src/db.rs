@@ -6,9 +6,25 @@ use std::path::Path;
 pub fn open_db(vault: &Path) -> Result<Connection, String> {
     let path = vault.join("_index.sqlite");
     let conn = Connection::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // ดัชนีสร้างใหม่จากไฟล์ .md ได้ จึงไม่ต้องรอดิสก์ทุกครั้งที่เขียน
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;").map_err(|e| e.to_string())?;
+    create_tables(&conn)?;
+    Ok(conn)
+}
+
+/// ดัชนีชั่วคราวในหน่วยความจำ ใช้ค้นโน้ตที่คนอื่นแชร์โดยไม่แตะดัชนีของเจ้าของ
+pub fn memory_db<'a>(notes: impl Iterator<Item = &'a Note>) -> Result<Connection, String> {
+    let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    create_tables(&conn)?;
+    for note in notes {
+        replace_note(&conn, note, 0)?;
+    }
+    Ok(conn)
+}
+
+fn create_tables(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
-        PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS notes (
             path TEXT PRIMARY KEY,
             slug TEXT,
@@ -36,8 +52,7 @@ pub fn open_db(vault: &Path) -> Result<Connection, String> {
         );
         "#,
     )
-    .map_err(|e| e.to_string())?;
-    Ok(conn)
+    .map_err(|e| e.to_string())
 }
 
 pub fn replace_note(conn: &Connection, note: &Note, mtime: i64) -> Result<(), String> {
@@ -83,28 +98,14 @@ pub fn delete_note_index(conn: &Connection, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn prune_missing(conn: &Connection, keep: &[String]) -> Result<(), String> {
-    let existing = list_paths(conn)?;
-    for path in existing {
-        if !keep.contains(&path) {
-            delete_note_index(conn, &path)?;
-        }
-    }
-    Ok(())
-}
-
-pub fn list_paths(conn: &Connection) -> Result<Vec<String>, String> {
+pub fn note_mtimes(conn: &Connection) -> Result<std::collections::HashMap<String, i64>, String> {
     let mut stmt = conn
-        .prepare("SELECT path FROM notes")
+        .prepare("SELECT path, mtime FROM notes")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |row| row.get(0))
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row.map_err(|e| e.to_string())?);
-    }
-    Ok(out)
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
 pub fn list_summaries(conn: &Connection, category: Option<&str>) -> Result<Vec<NoteSummary>, String> {

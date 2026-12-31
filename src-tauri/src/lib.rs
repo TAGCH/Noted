@@ -7,34 +7,81 @@ mod note_parse;
 mod ollama;
 mod organize;
 mod seed;
+mod space;
 mod trash;
 mod transfer;
 mod vault;
 
 use export_note::ExportNoteInput;
 use models::{
-    AskResult, AttachImageBytes, AttachedImage, ChatTurn, LibraryState, Note, SaveNoteInput,
-    SearchHit, TrashItem,
+    AskResult, AttachImageBytes, AttachedImage, ChatTurn, LibraryState, Note, NoteSummary,
+    SaveNoteInput, SearchHit, SharedSummary, TrashItem,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-#[tauri::command]
-async fn load_library(app: AppHandle) -> Result<LibraryState, String> {
-    let vault = vault::resolve_vault(&app).map_err(|e| format!("เปิดคลังไม่ได้: {e}"))?;
-    vault::ensure_vault_ready(&vault).map_err(|e| format!("เตรียมคลังไม่ได้: {e}"))?;
-    let _ = trash::purge_expired(&vault);
-    let cfg = vault::load_config(&app);
-    let ollama = ollama::status(cfg.chat_model.as_deref(), cfg.embed_model.as_deref()).await;
-    if let Some(model) = ollama.embed_model.clone() {
-        let _ = ollama::index_embeddings(&vault, &model).await;
+/// คลังของคนที่เข้าสู่ระบบ พร้อมตรวจว่าเส้นทางที่ส่งมาอยู่ในคลังนั้นจริง
+fn own_vault(app: &AppHandle, state: &auth::AuthState, token: &str, paths: &[&str]) -> Result<PathBuf, String> {
+    for path in paths {
+        space::check_rel(path)?;
     }
-    vault::state_payload(vault, ollama).map_err(|e| format!("โหลดดัชนีไม่ได้: {e}"))
+    Ok(auth::open_space(app, state, token)?.vault)
+}
+
+fn is_shared(path: &str) -> bool {
+    path.starts_with(space::SHARED_PREFIX)
 }
 
 #[tauri::command]
-async fn pick_vault(app: AppHandle) -> Result<LibraryState, String> {
+async fn load_library(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<LibraryState, String> {
+    let auth::Space { root, vault, me, users } = auth::open_space(&app, &state, &token)?;
+    vault::ensure_vault_ready(&vault).map_err(|e| format!("เตรียมคลังไม่ได้: {e}"))?;
+    let _ = trash::purge_expired(&vault);
+    let mut library = vault::state_payload(vault).map_err(|e| format!("โหลดดัชนีไม่ได้: {e}"))?;
+    library.shared_notes = space::shared_with(&root, &me.id, &users)
+        .iter()
+        .map(|item| SharedSummary {
+            note: NoteSummary::from(&item.note),
+            owner_name: item.owner_name.clone(),
+        })
+        .collect();
+    // โปรไฟล์ที่ถูกลบแล้วไม่นับเป็นผู้รับ
+    for ids in library.shares.values_mut() {
+        ids.retain(|id| users.iter().any(|u| &u.id == id));
+    }
+    library.shares.retain(|_, ids| !ids.is_empty());
+    Ok(library)
+}
+
+/// แยกจาก load_library เพราะต้องรอเครือข่าย ถ้ารวมกันทุกการสร้างหรือลบจะช้าตาม
+#[tauri::command]
+async fn ollama_status(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<models::OllamaStatus, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
+    let cfg = vault::load_config(&app);
+    let status = ollama::status(cfg.chat_model.as_deref(), cfg.embed_model.as_deref()).await;
+    if let Some(model) = status.embed_model.clone() {
+        ollama::index_in_background(vault, model);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn pick_vault(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<LibraryState, String> {
+    auth::require_admin_token(&app, &state, &token)?;
+    let me = auth::open_space(&app, &state, &token)?.me;
     let app_dialog = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app_dialog
@@ -46,67 +93,132 @@ async fn pick_vault(app: AppHandle) -> Result<LibraryState, String> {
     .await
     .map_err(|e| e.to_string())?;
     let Some(file) = picked else {
-        return load_library(app).await;
+        return load_library(app, state, token).await;
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    space::claim_picked(&path, &me.id)?;
     let mut cfg = vault::load_config(&app);
     cfg.vault_path = Some(path.to_string_lossy().to_string());
     vault::save_config(&app, &cfg)?;
-    vault::ensure_vault_ready(&path)?;
-    load_library(app).await
+    load_library(app, state, token).await
 }
 
 #[tauri::command]
-fn list_notes(app: AppHandle, category: Option<String>) -> Result<Vec<models::NoteSummary>, String> {
-    let vault = vault::resolve_vault(&app)?;
-    let conn = db::open_db(&vault)?;
-    db::list_summaries(&conn, category.as_deref())
-}
-
-#[tauri::command]
-fn get_note(app: AppHandle, path: String) -> Result<Note, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn get_note(app: AppHandle, state: State<'_, auth::AuthState>, token: String, path: String) -> Result<Note, String> {
+    if is_shared(&path) {
+        let space = auth::open_space(&app, &state, &token)?;
+        let (_, mut note) = space::open_shared(&space.root, &space.me.id, &space.users, &path)?;
+        note.path = path;
+        return Ok(note);
+    }
+    let vault = own_vault(&app, &state, &token, &[&path])?;
     vault::read_note_file(&vault, &path)
 }
 
+/// แชร์โน้ตของตัวเองให้โปรไฟล์อื่นอ่าน
 #[tauri::command]
-fn save_note(app: AppHandle, input: SaveNoteInput) -> Result<Note, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn share_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    path: String,
+    user_ids: Vec<String>,
+) -> Result<(), String> {
+    space::check_rel(&path)?;
+    let space = auth::open_space(&app, &state, &token)?;
+    let ids = space
+        .users
+        .iter()
+        .filter(|u| u.id != space.me.id && user_ids.contains(&u.id))
+        .map(|u| u.id.clone())
+        .collect();
+    space::set_share(&space.vault, &path, ids)
+}
+
+#[tauri::command]
+fn copy_shared_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    path: String,
+) -> Result<Note, String> {
+    let space = auth::open_space(&app, &state, &token)?;
+    let (source, note) = space::open_shared(&space.root, &space.me.id, &space.users, &path)?;
+    space::copy_note(&source, &note, &space.vault)
+}
+
+#[tauri::command]
+fn save_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    input: SaveNoteInput,
+) -> Result<Note, String> {
+    let paths: Vec<&str> = input.path.iter().map(String::as_str).collect();
+    let vault = own_vault(&app, &state, &token, &paths)?;
     vault::save_note(&vault, input)
 }
 
 #[tauri::command]
-fn delete_note(app: AppHandle, path: String) -> Result<(), String> {
-    let vault = vault::resolve_vault(&app)?;
+fn delete_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    path: String,
+) -> Result<(), String> {
+    let vault = own_vault(&app, &state, &token, &[&path])?;
     vault::delete_note(&vault, &path)
 }
 
 #[tauri::command]
-fn create_category(app: AppHandle, name: String) -> Result<String, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn create_category(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    name: String,
+) -> Result<String, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     vault::create_category(&vault, &name)
 }
 
 #[tauri::command]
-fn delete_category(app: AppHandle, name: String) -> Result<(), String> {
-    let vault = vault::resolve_vault(&app)?;
+fn delete_category(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    name: String,
+) -> Result<(), String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     vault::delete_category(&vault, &name)
 }
 
 #[tauri::command]
-fn search_notes(app: AppHandle, query: String) -> Result<Vec<SearchHit>, String> {
-    let vault = vault::resolve_vault(&app)?;
-    let conn = db::open_db(&vault)?;
-    db::search_notes(&conn, &query)
+fn search_notes(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    query: String,
+) -> Result<Vec<SearchHit>, String> {
+    let space = auth::open_space(&app, &state, &token)?;
+    let mut hits = db::search_notes(&db::open_db(&space.vault)?, &query)?;
+    let shared = space::shared_with(&space.root, &space.me.id, &space.users);
+    if !shared.is_empty() {
+        hits.extend(db::search_notes(&db::memory_db(shared.iter().map(|s| &s.note))?, &query)?);
+    }
+    Ok(hits)
 }
 
 #[tauri::command]
-async fn seed_examples(app: AppHandle) -> Result<LibraryState, String> {
-    let vault = vault::resolve_vault(&app)?;
+async fn seed_examples(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<LibraryState, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     vault::seed_examples(&vault)?;
     vault::rebuild_index(&vault)?;
-    load_library(app).await
+    load_library(app, state, token).await
 }
 
 fn contains_cjk(text: &str) -> bool {
@@ -192,9 +304,16 @@ fn looks_like_followup(text: &str) -> bool {
 }
 
 #[tauri::command]
-async fn ask_case(app: AppHandle, query: String) -> Result<AskResult, String> {
+async fn ask_case(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    query: String,
+) -> Result<AskResult, String> {
     chat_case(
         app,
+        state,
+        token,
         vec![ChatTurn {
             role: "user".into(),
             content: query,
@@ -204,8 +323,13 @@ async fn ask_case(app: AppHandle, query: String) -> Result<AskResult, String> {
 }
 
 #[tauri::command]
-async fn chat_case(app: AppHandle, messages: Vec<ChatTurn>) -> Result<AskResult, String> {
-    let vault = vault::resolve_vault(&app)?;
+async fn chat_case(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    messages: Vec<ChatTurn>,
+) -> Result<AskResult, String> {
+    let auth::Space { root, vault, me, users } = auth::open_space(&app, &state, &token)?;
     let query = retrieval_query(&messages);
     if query.trim().is_empty() {
         return Err("พิมพ์คำถามก่อน".into());
@@ -215,12 +339,16 @@ async fn chat_case(app: AppHandle, messages: Vec<ChatTurn>) -> Result<AskResult,
     if let Some(embed) = status.embed_model.as_deref() {
         let _ = ollama::index_embeddings(&vault, embed).await;
     }
+    let shared = space::shared_with(&root, &me.id, &users);
+    let vectors = space::shared_embeddings(&root, &shared);
     let (related, used_embeddings) =
-        ollama::retrieve(&vault, &query, status.embed_model.as_deref()).await?;
-    let conn = db::open_db(&vault)?;
+        ollama::retrieve(&vault, &shared, vectors, &query, status.embed_model.as_deref()).await?;
     let mut notes = Vec::new();
+    let conn = db::open_db(&vault)?;
     for item in &related {
-        if let Ok(Some(note)) = db::get_note(&conn, &item.path) {
+        if let Some(found) = shared.iter().find(|s| s.note.path == item.path) {
+            notes.push(found.note.clone());
+        } else if let Ok(Some(note)) = db::get_note(&conn, &item.path) {
             notes.push(note);
         }
     }
@@ -314,6 +442,8 @@ async fn chat_case(app: AppHandle, messages: Vec<ChatTurn>) -> Result<AskResult,
 #[tauri::command]
 async fn pick_attach_image(
     app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
     category: String,
     note_path: Option<String>,
 ) -> Result<Option<AttachedImage>, String> {
@@ -332,7 +462,8 @@ async fn pick_attach_image(
         return Ok(None);
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
-    let vault = vault::resolve_vault(&app)?;
+    let paths: Vec<&str> = note_path.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
+    let vault = own_vault(&app, &state, &token, &paths)?;
     Ok(Some(vault::attach_image_file(
         &vault,
         &category,
@@ -342,87 +473,172 @@ async fn pick_attach_image(
 }
 
 #[tauri::command]
-fn attach_image_bytes(app: AppHandle, input: AttachImageBytes) -> Result<AttachedImage, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn attach_image_bytes(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    input: AttachImageBytes,
+) -> Result<AttachedImage, String> {
+    let paths: Vec<&str> = input.note_path.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
+    let vault = own_vault(&app, &state, &token, &paths)?;
     vault::attach_image_payload(&vault, input)
 }
 
 #[tauri::command]
-fn read_note_image(app: AppHandle, note_path: String, src: String) -> Result<String, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn read_note_image(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    note_path: String,
+    src: String,
+) -> Result<String, String> {
+    if is_shared(&note_path) {
+        let space = auth::open_space(&app, &state, &token)?;
+        let (vault, note) = space::open_shared(&space.root, &space.me.id, &space.users, &note_path)?;
+        // เปิดได้เฉพาะรูปที่อยู่ในโน้ตที่แชร์ ไม่ใช่รูปอื่นในคลังของเจ้าของ
+        if !export_note::image_srcs(&note.body).iter().any(|s| s.trim() == src.trim()) {
+            return Err("ไม่พบไฟล์รูป".into());
+        }
+        return vault::read_note_image(&vault, &note.path, &src);
+    }
+    let vault = own_vault(&app, &state, &token, &[])?;
+    space::check_rel(note_path.trim_end_matches("/.preview.md"))?;
     vault::read_note_image(&vault, &note_path, &src)
 }
 
 #[tauri::command]
-fn list_trash(app: AppHandle) -> Result<Vec<TrashItem>, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn list_trash(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<Vec<TrashItem>, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     trash::list_trash(&vault)
 }
 
 #[tauri::command]
-fn restore_trash(app: AppHandle, id: String) -> Result<(), String> {
-    let vault = vault::resolve_vault(&app)?;
+fn restore_trash(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    id: String,
+) -> Result<(), String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     trash::restore(&vault, &id)?;
     vault::rebuild_index(&vault)?;
     Ok(())
 }
 
 #[tauri::command]
-fn empty_trash(app: AppHandle) -> Result<usize, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn empty_trash(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+) -> Result<usize, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     trash::empty_trash(&vault)
 }
 
 #[tauri::command]
-fn purge_trash_item(app: AppHandle, id: String) -> Result<(), String> {
-    let vault = vault::resolve_vault(&app)?;
+fn purge_trash_item(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    id: String,
+) -> Result<(), String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     trash::purge_one(&vault, &id)
 }
 
 #[tauri::command]
-fn rename_category(app: AppHandle, from: String, name: String) -> Result<String, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn rename_category(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    from: String,
+    name: String,
+) -> Result<String, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     organize::rename_category(&vault, &from, &name)
 }
 
 #[tauri::command]
-fn move_category(app: AppHandle, from: String, new_parent: String) -> Result<String, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn move_category(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    from: String,
+    new_parent: String,
+) -> Result<String, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     organize::move_category(&vault, &from, &new_parent)
 }
 
 #[tauri::command]
-fn rename_note(app: AppHandle, path: String, title: String) -> Result<Note, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn rename_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    path: String,
+    title: String,
+) -> Result<Note, String> {
+    let vault = own_vault(&app, &state, &token, &[&path])?;
     organize::rename_note(&vault, &path, &title)
 }
 
 #[tauri::command]
-fn move_note(app: AppHandle, path: String, category: String) -> Result<Note, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn move_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    path: String,
+    category: String,
+) -> Result<Note, String> {
+    let vault = own_vault(&app, &state, &token, &[&path])?;
     organize::move_note(&vault, &path, &category)
 }
 
 #[tauri::command]
-fn toggle_star_note(app: AppHandle, path: String) -> Result<bool, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn toggle_star_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    path: String,
+) -> Result<bool, String> {
+    let vault = own_vault(&app, &state, &token, &[&path])?;
     organize::toggle_star_note(&vault, &path)
 }
 
 #[tauri::command]
-fn toggle_star_category(app: AppHandle, name: String) -> Result<bool, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn toggle_star_category(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    name: String,
+) -> Result<bool, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     organize::toggle_star_category(&vault, &name)
 }
 
 #[tauri::command]
-fn set_category_color(app: AppHandle, name: String, color: Option<String>) -> Result<String, String> {
-    let vault = vault::resolve_vault(&app)?;
+fn set_category_color(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    name: String,
+    color: Option<String>,
+) -> Result<String, String> {
+    let vault = own_vault(&app, &state, &token, &[])?;
     organize::set_category_color(&vault, &name, color)
 }
 
 #[tauri::command]
-async fn export_note(app: AppHandle, input: ExportNoteInput) -> Result<export_note::ExportNoteResult, String> {
+async fn export_note(
+    app: AppHandle,
+    state: State<'_, auth::AuthState>,
+    token: String,
+    input: ExportNoteInput,
+) -> Result<export_note::ExportNoteResult, String> {
     let format = input.format.trim().trim_start_matches('.').to_ascii_lowercase();
     let ext = match format.as_str() {
         "md" | "markdown" => "md",
@@ -430,14 +646,22 @@ async fn export_note(app: AppHandle, input: ExportNoteInput) -> Result<export_no
         "doc" | "word" => "doc",
         _ => return Err("เลือกชนิดไฟล์เป็น .md .html หรือ .doc".into()),
     };
-    let note = input.to_note();
+    let mut note = input.to_note();
+    let vault = if is_shared(&note.path) {
+        let space = auth::open_space(&app, &state, &token)?;
+        // ใช้เนื้อหาจากไฟล์จริงของเจ้าของ ไม่ใช่ที่หน้าจอส่งมา
+        let (vault, shared) = space::open_shared(&space.root, &space.me.id, &space.users, &note.path)?;
+        note = shared;
+        vault
+    } else {
+        own_vault(&app, &state, &token, &[&note.path])?
+    };
     if note.path.trim().is_empty() {
         return Err("ไม่พบโน้ตที่จะส่งออก".into());
     }
     if note.title.trim().is_empty() {
         return Err("โน้ตนี้ยังไม่มีหัวข้อ".into());
     }
-    let vault = vault::resolve_vault(&app)?;
     let file_name = export_note::safe_download_name(&note.title, ext);
     let english = input.lang.eq_ignore_ascii_case("en");
     let dialog_title = match (ext, english) {
@@ -477,12 +701,12 @@ async fn export_content(
     token: String,
     lang: Option<String>,
 ) -> Result<transfer::TransferResult, String> {
-    auth::require_admin_token(&app, &state, &token)?;
+    let vault = own_vault(&app, &state, &token, &[])?;
     let title = if is_english(lang.as_deref()) { "Export content" } else { "ส่งออกเนื้อหา" };
     let Some(path) = pick_save_path(app.clone(), title, "noted-content.zip", "zip").await? else {
         return Ok(transfer::TransferResult::cancelled());
     };
-    let count = transfer::write_content_zip(&app, &path)?;
+    let count = transfer::write_content_zip(&vault, &path)?;
     Ok(transfer::TransferResult {
         cancelled: false,
         message: format!("ส่งออกเนื้อหา {count} ไฟล์แล้ว"),
@@ -522,7 +746,7 @@ async fn import_transfer(
     token: String,
     lang: Option<String>,
 ) -> Result<transfer::TransferResult, String> {
-    auth::require_admin_token(&app, &state, &token)?;
+    let vault = own_vault(&app, &state, &token, &[])?;
     let title = if is_english(lang.as_deref()) {
         "Import content or profiles"
     } else {
@@ -531,7 +755,7 @@ async fn import_transfer(
     let Some(path) = pick_open_path(app.clone(), title).await? else {
         return Ok(transfer::TransferResult::cancelled());
     };
-    transfer::import_any(&app, &state, &path, &token)
+    transfer::import_any(&app, &state, &vault, &path, &token)
 }
 
 #[tauri::command]
@@ -636,6 +860,41 @@ async fn pull_ai_model(id: String) -> Result<String, String> {
     ai_models::pull_model(&id).await
 }
 
+/// ขนาดหน้าต่างตอนเปิด จากพื้นที่จอที่ใช้ได้ (หน่วย logical ไม่รวมแถบงาน) จอเล็กให้เต็มจอ
+fn window_fit(width: f64, height: f64) -> (f64, f64, bool) {
+    let w = (width * 0.86).clamp(640.0, 1680.0).min(width);
+    let h = (height * 0.88).clamp(480.0, 1080.0).min(height);
+    (w.round(), h.round(), width < 1440.0 || height < 760.0)
+}
+
+fn fit_to_screen(window: &tauri::WebviewWindow) {
+    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return };
+    let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+    let (width, height, maximize) = window_fit(area.width, area.height);
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    let _ = window.center();
+    if maximize {
+        let _ = window.maximize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_fit;
+
+    #[test]
+    fn window_always_fits_the_screen() {
+        for (w, h) in [(1280.0, 680.0), (1366.0, 728.0), (1536.0, 816.0), (1920.0, 1032.0), (2560.0, 1392.0), (3840.0, 2112.0), (600.0, 400.0)] {
+            let (width, height, _) = window_fit(w, h);
+            assert!(width <= w && height <= h, "{w}x{h}");
+        }
+        assert!(window_fit(1366.0, 728.0).2);
+        assert_eq!(window_fit(1536.0, 816.0), (1321.0, 718.0, false));
+        assert_eq!(window_fit(3840.0, 2112.0), (1680.0, 1080.0, false));
+    }
+}
+
 #[cfg(windows)]
 mod win_chrome {
     #[link(name = "dwmapi")]
@@ -682,9 +941,11 @@ pub fn run() {
         .manage(auth::AuthState::default())
         .invoke_handler(tauri::generate_handler![
             load_library,
+            ollama_status,
             pick_vault,
-            list_notes,
             get_note,
+            share_note,
+            copy_shared_note,
             save_note,
             delete_note,
             create_category,
@@ -719,7 +980,9 @@ pub fn run() {
             auth::change_password,
             auth::set_user_extensions,
             auth::update_login_account,
-            auth::trash_login_account,
+            auth::deletion_plan,
+            auth::delete_account,
+            auth::transfer_admin,
             auth::list_trashed_accounts,
             auth::restore_trashed_account,
             auth::purge_trashed_account,
@@ -738,6 +1001,9 @@ pub fn run() {
                 let _ = window.set_theme(Some(tauri::Theme::Dark));
                 #[cfg(windows)]
                 win_chrome::tint_titlebar(&window);
+                fit_to_screen(&window);
+                let _ = window.show();
+                let _ = window.set_focus();
             }
             Ok(())
         })

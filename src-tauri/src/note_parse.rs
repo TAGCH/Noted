@@ -60,6 +60,17 @@ pub fn serialize_note(note: &Note) -> String {
     )
 }
 
+/// ไฟล์ที่ Noted เป็นคนเขียน ดูจากหัวไฟล์ที่ serialize_note ใส่ให้
+pub fn is_noted_file(raw: &str) -> bool {
+    let raw = raw.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let Some(head) = raw.strip_prefix("---\n").and_then(|rest| rest.split("\n---").next()) else {
+        return false;
+    };
+    ["title:", "category:", "tags:", "related:", "updated:"]
+        .iter()
+        .all(|key| head.lines().any(|line| line.starts_with(key)))
+}
+
 pub fn split_frontmatter(raw: &str) -> (FrontMatter, String) {
     let trimmed = raw.trim_start();
     if !trimmed.starts_with("---") {
@@ -175,6 +186,7 @@ pub fn sanitize_category(name: &str) -> String {
             seg.trim()
                 .replace([':', '*', '?', '"', '<', '>', '|'], "-")
                 .trim_matches('.')
+                .trim_start_matches('_')
                 .to_string()
         })
         .filter(|seg| {

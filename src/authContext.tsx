@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "./api";
 import type { ExtensionId } from "./extensions";
+import { TOKEN_KEY } from "./session";
 import type { AuthUser } from "./types";
 
-const TOKEN_KEY = "noted-auth-token";
 
 type AuthContextValue = {
   ready: boolean;

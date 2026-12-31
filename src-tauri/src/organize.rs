@@ -51,11 +51,12 @@ fn remap_prefix(items: &[String], from: &str, to: &str) -> Vec<String> {
         .collect()
 }
 
-fn apply_path_remap(vault: &Path, from: &str, to: &str) -> Result<(), String> {
+pub fn apply_path_remap(vault: &Path, from: &str, to: &str) -> Result<(), String> {
     let mut stars = load_stars(vault);
     stars.notes = remap_prefix(&stars.notes, from, to);
     stars.categories = remap_prefix(&stars.categories, from, to);
     save_stars(vault, &stars)?;
+    crate::space::remap_shares(vault, from, to)?;
     remap_category_colors(vault, from, to)
 }
 
@@ -310,6 +311,7 @@ pub fn rename_note(vault: &Path, path: &str, new_title: &str) -> Result<Note, St
             .map(|p| if p == path { new_rel.clone() } else { p })
             .collect();
         save_stars(vault, &stars)?;
+        crate::space::remap_shares(vault, path, &new_rel)?;
         let conn = db::open_db(vault)?;
         db::delete_note_index(&conn, path)?;
     }
@@ -322,7 +324,7 @@ pub fn rename_note(vault: &Path, path: &str, new_title: &str) -> Result<Note, St
     Ok(note)
 }
 
-fn unique_slug(vault: &Path, category: &str, base: &str, keep_path: Option<&str>) -> String {
+pub fn unique_slug(vault: &Path, category: &str, base: &str, keep_path: Option<&str>) -> String {
     let mut slug = base.to_string();
     let mut n = 2;
     loop {
@@ -370,6 +372,7 @@ pub fn move_note(vault: &Path, path: &str, new_category: &str) -> Result<Note, S
         .map(|p| if p == path { final_rel.clone() } else { p })
         .collect();
     save_stars(vault, &stars)?;
+    crate::space::remap_shares(vault, path, &final_rel)?;
     let conn = db::open_db(vault)?;
     db::delete_note_index(&conn, path)?;
     db::replace_note(&conn, &note, file_mtime(&new_abs))?;

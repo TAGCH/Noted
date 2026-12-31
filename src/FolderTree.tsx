@@ -34,8 +34,6 @@ export function FolderTree({
   colors,
   onSelect,
   onToggle,
-  onStar,
-  onColor,
   onDropNote,
   onDropCategory,
   onEnsureOpen,
@@ -48,9 +46,7 @@ export function FolderTree({
   starred: Set<string>;
   colors: Record<string, string>;
   onSelect: (path: string) => void;
-  onToggle: (path: string) => void;
-  onStar: (path: string) => void;
-  onColor: (path: string, color: string | null) => void;
+  onToggle: (path: string, open: boolean) => void;
   onDropNote: (notePath: string, category: string) => void;
   onDropCategory: (from: string, newParent: string) => void;
   onEnsureOpen: (path: string) => void;
@@ -70,8 +66,6 @@ export function FolderTree({
           depth={depth}
           onSelect={onSelect}
           onToggle={onToggle}
-          onStar={onStar}
-          onColor={onColor}
           onDropNote={onDropNote}
           onDropCategory={onDropCategory}
           onEnsureOpen={onEnsureOpen}
@@ -91,8 +85,6 @@ function FolderRow({
   depth,
   onSelect,
   onToggle,
-  onStar,
-  onColor,
   onDropNote,
   onDropCategory,
   onEnsureOpen,
@@ -105,9 +97,7 @@ function FolderRow({
   colors: Record<string, string>;
   depth: number;
   onSelect: (path: string) => void;
-  onToggle: (path: string) => void;
-  onStar: (path: string) => void;
-  onColor: (path: string, color: string | null) => void;
+  onToggle: (path: string, open: boolean) => void;
   onDropNote: (notePath: string, category: string) => void;
   onDropCategory: (from: string, newParent: string) => void;
   onEnsureOpen: (path: string) => void;
@@ -116,10 +106,8 @@ function FolderRow({
   const open = expanded[node.path] ?? depth < 1;
   const hasKids = node.children.length > 0;
   const isStarred = starred.has(node.path);
-  const ownColor = colors[node.path];
   const color = colorForCategory(node.path, colors);
   const [dropOver, setDropOver] = useState(false);
-  const [picker, setPicker] = useState<{ x: number; y: number } | null>(null);
   const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
 
@@ -137,8 +125,8 @@ function FolderRow({
       <div
         className={`tree-row ${selected === node.path ? "active" : ""} ${dropOver ? "drop-over" : ""} ${dragging ? "dragging" : ""}`}
         style={{
-          paddingLeft: 8 + depth * 14,
-          ["--cat-color" as string]: color ?? "transparent",
+          paddingLeft: 4 + depth * 16,
+          ["--cat-color" as string]: color ?? "#94a3b8",
         }}
         draggable
         onDragStart={(e) => {
@@ -188,30 +176,17 @@ function FolderRow({
           tabIndex={hasKids ? 0 : -1}
           onClick={(e) => {
             e.stopPropagation();
-            if (hasKids) onToggle(node.path);
+            if (hasKids) onToggle(node.path, !open);
           }}
         >
           <ChevronIcon open={open} />
         </button>
-        <button
-          type="button"
-          className={`cat-swatch${ownColor ? " own" : color ? " inherited" : ""}`}
-          draggable={false}
-          title={t("cat.colorPick")}
-          aria-label={t("cat.colorPick")}
-          onClick={(e) => {
-            e.stopPropagation();
-            const rect = e.currentTarget.getBoundingClientRect();
-            setPicker({ x: rect.left, y: rect.bottom + 6 });
-          }}
-        />
-        <span className="drag-grip" title={t("dragCat")} aria-hidden>
-          ⋮⋮
-        </span>
         <div
           className="cat-label"
           role="button"
           tabIndex={0}
+          title={node.path}
+          aria-current={selected === node.path || undefined}
           onClick={() => onSelect(node.path)}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -220,37 +195,27 @@ function FolderRow({
             }
           }}
         >
-          <span>
-            {isStarred ? "★ " : ""}
-            {node.name}
-          </span>
+          <FolderIcon />
+          <span className="cat-name">{node.name}</span>
+          {isStarred && (
+            <span className="cat-star" role="img" aria-label={t("starred")}>
+              ★
+            </span>
+          )}
           <small>{node.count}</small>
         </div>
         <button
           type="button"
-          className={`star-btn ${isStarred ? "on" : ""}`}
+          className="more-btn"
           draggable={false}
-          title={isStarred ? t("unstar") : t("star")}
-          onClick={(e) => {
-            e.stopPropagation();
-            onStar(node.path);
-          }}
+          title={t("more")}
+          aria-label={t("moreNamed", { title: node.name })}
+          aria-haspopup="menu"
+          onClick={(e) => onContextMenu(node, open, e)}
         >
-          {isStarred ? "★" : "☆"}
+          <MoreIcon />
         </button>
       </div>
-      {picker && (
-        <CategoryColorPicker
-          x={picker.x}
-          y={picker.y}
-          value={ownColor}
-          onChange={(next) => {
-            onColor(node.path, next);
-            setPicker(null);
-          }}
-          onClose={() => setPicker(null)}
-        />
-      )}
       {hasKids && open && (
         <FolderTree
           nodes={node.children}
@@ -260,8 +225,6 @@ function FolderRow({
           colors={colors}
           onSelect={onSelect}
           onToggle={onToggle}
-          onStar={onStar}
-          onColor={onColor}
           onDropNote={onDropNote}
           onDropCategory={onDropCategory}
           onEnsureOpen={onEnsureOpen}
@@ -270,6 +233,24 @@ function FolderRow({
         />
       )}
     </div>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg className="folder-icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+      <path d="M2 5a2 2 0 0 1 2-2h3l1.8 2H14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function MoreIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3" cy="8" r="1.4" />
+      <circle cx="8" cy="8" r="1.4" />
+      <circle cx="13" cy="8" r="1.4" />
+    </svg>
   );
 }
 

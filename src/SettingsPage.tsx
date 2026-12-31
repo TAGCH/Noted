@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "./api";
+import { DeleteAccountDialog, TransferAdminDialog } from "./AccountDialogs";
 import { useAuth } from "./authContext";
 import { EXTENSIONS, type ExtensionId } from "./extensions";
 import { localizeBackend, translate, useI18n, roleName, type MsgKey } from "./i18n";
@@ -55,7 +56,12 @@ export function SettingsPage({ hidden, onContentImported }: { hidden?: boolean; 
           }}
         />
       )}
-      {tab === "account" && <AccountPanel token={token} user={user} onError={setError} />}
+      {tab === "account" && (
+        <>
+          <AccountPanel token={token} user={user} onError={setError} />
+          <DangerZone token={token} user={user} isAdmin={isAdmin} />
+        </>
+      )}
       {tab === "users" && isAdmin && (
         <UsersPanel token={token} me={user} onError={setError} onMeUpdated={refreshUser} />
       )}
@@ -131,25 +137,25 @@ function ExtensionsPanel({
         );
       })}
     </div>
-    {isAdmin && (
-      <TransferCard token={token} onContentImported={onContentImported} onProfile={(result) => {
+      <TransferCard token={token} isAdmin={isAdmin} onContentImported={onContentImported} onProfile={(result) => {
         if (!result.still_signed_in) {
           onSignedOut();
           return;
         }
         if (result.user) onUpdated(result.user);
       }} />
-    )}
     </div>
   );
 }
 
 function TransferCard({
   token,
+  isAdmin,
   onContentImported,
   onProfile,
 }: {
   token: string;
+  isAdmin: boolean;
   onContentImported?: () => void;
   onProfile: (result: TransferResult) => void;
 }) {
@@ -179,15 +185,17 @@ function TransferCard({
     <article className="ext-card transfer-card">
       <div>
         <h3>{t("transfer.title")}</h3>
-        <p>{t("transfer.lead")}</p>
+        <p>{isAdmin ? t("transfer.leadAdmin") : t("transfer.lead")}</p>
       </div>
       <div className="transfer-actions">
         <button type="button" disabled={busy !== null} onClick={() => void run("content", () => api.exportContent(token))}>
           {busy === "content" ? t("transfer.contentBusy") : t("transfer.content")}
         </button>
-        <button type="button" className="secondary" disabled={busy !== null} onClick={() => void run("profile", () => api.exportProfile(token))}>
-          {busy === "profile" ? t("transfer.profileBusy") : t("transfer.profile")}
-        </button>
+        {isAdmin && (
+          <button type="button" className="secondary" disabled={busy !== null} onClick={() => void run("profile", () => api.exportProfile(token))}>
+            {busy === "profile" ? t("transfer.profileBusy") : t("transfer.profile")}
+          </button>
+        )}
         <button type="button" className="secondary" disabled={busy !== null} onClick={() => void run("import", () => api.importTransfer(token))}>
           {busy === "import" ? t("transfer.importBusy") : t("transfer.import")}
         </button>
@@ -265,6 +273,46 @@ function AccountPanel({
         {busy ? t("savingPassword") : t("savePassword")}
       </button>
     </form>
+  );
+}
+
+function DangerZone({ token, user, isAdmin }: { token: string; user: AuthUser; isAdmin: boolean }) {
+  const { refreshUser, refreshStatus } = useAuth();
+  const [dialog, setDialog] = useState<"delete" | "transfer" | null>(null);
+  const { t } = useI18n();
+  return (
+    <section className="danger-zone">
+      {isAdmin && (
+        <div>
+          <strong>{t("admin.transfer")}</strong>
+          <p className="meta">{t("admin.transferLead")}</p>
+          <button type="button" className="secondary" onClick={() => setDialog("transfer")}>
+            {t("admin.transfer")}
+          </button>
+        </div>
+      )}
+      <div>
+        <strong>{t("del.mine")}</strong>
+        <p className="meta">{isAdmin ? t("del.mineAdmin") : t("del.mineLead")}</p>
+        <button type="button" className="danger" onClick={() => setDialog("delete")}>
+          {t("del.mine")}
+        </button>
+      </div>
+      {dialog === "delete" && (
+        <DeleteAccountDialog account={user} onClose={() => setDialog(null)} onDeleted={refreshStatus} />
+      )}
+      {dialog === "transfer" && (
+        <TransferAdminDialog
+          me={user}
+          token={token}
+          onClose={() => setDialog(null)}
+          onDone={(next) => {
+            setDialog(null);
+            refreshUser(next);
+          }}
+        />
+      )}
+    </section>
   );
 }
 

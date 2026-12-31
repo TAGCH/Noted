@@ -98,7 +98,7 @@ pub fn copy_local_images(vault: &Path, note_path: &str, body: &str, dest_file: &
         let Ok(from_c) = from.canonicalize() else {
             continue;
         };
-        if !from_c.starts_with(&vault_root) || !from_c.is_file() {
+        if !from_c.starts_with(&vault_root) || !from_c.is_file() || crate::space::in_profiles(&vault_root, &from_c) {
             continue;
         }
         let to = dest_dir.join(&rel);

@@ -72,7 +72,8 @@ pub fn default_vault(app: &AppHandle) -> Result<PathBuf, String> {
     Err(format!("สร้างโฟลเดอร์คลังไม่สำเร็จ\n{}", errors.join("\n")))
 }
 
-pub fn resolve_vault(app: &AppHandle) -> Result<PathBuf, String> {
+/// โฟลเดอร์คลังหลักของเครื่อง คลังของแต่ละโปรไฟล์ดูที่ `space::resolve`
+pub fn resolve_root(app: &AppHandle) -> Result<PathBuf, String> {
     let cfg = load_config(app);
     if let Some(saved) = cfg.vault_path {
         let path = PathBuf::from(&saved);
@@ -92,14 +93,15 @@ pub fn resolve_vault(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub fn ensure_vault_ready(vault: &Path) -> Result<(), String> {
     ensure_dir(vault)?;
+    crate::space::prune_shares(vault)?;
     let has_md = WalkDir::new(vault)
         .into_iter()
+        .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(crate::space::PROFILES_DIR))
         .filter_map(|e| e.ok())
         .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("md"));
     if !has_md {
         seed_examples(vault)?;
     }
-    rebuild_index(vault)?;
     Ok(())
 }
 
@@ -130,36 +132,46 @@ pub fn seed_examples(vault: &Path) -> Result<usize, String> {
 
 pub fn rebuild_index(vault: &Path) -> Result<Connection, String> {
     let conn = db::open_db(vault)?;
-    let mut keep = Vec::new();
-    for entry in WalkDir::new(vault)
-        .into_iter()
-        .filter_entry(|e| !is_skipped_dir(e.file_name()))
-        .filter_map(|e| e.ok())
-    {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("md") {
-            continue;
-        }
-        if path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|n| n.starts_with('_'))
-            .unwrap_or(false)
-        {
-            continue;
-        }
+    let known = db::note_mtimes(&conn)?;
+    let mut keep = std::collections::HashSet::new();
+    let mut changed = Vec::new();
+    for file in note_files(vault) {
+        let path = file.as_path();
         let rel = note_parse::relative_md_path(path, vault);
-        keep.push(rel.clone());
         let mtime = file_mtime(path);
-        if db::note_mtime(&conn, &rel).ok().flatten() == Some(mtime) {
+        let same = known.get(&rel) == Some(&mtime);
+        keep.insert(rel);
+        if same {
             continue;
         }
         let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let note = note_parse::parse_note(&raw, path, vault);
-        db::replace_note(&conn, &note, mtime)?;
+        changed.push((note, mtime));
     }
-    db::prune_missing(&conn, &keep)?;
+    let gone: Vec<&String> = known.keys().filter(|path| !keep.contains(*path)).collect();
+    if changed.is_empty() && gone.is_empty() {
+        return Ok(conn);
+    }
+    // เขียนรวดเดียว เร็วกว่าบันทึกลงดิสก์ทีละโน้ต
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    for (note, mtime) in &changed {
+        db::replace_note(&tx, note, *mtime)?;
+    }
+    for path in gone {
+        db::delete_note_index(&tx, path)?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(conn)
+}
+
+/// ไฟล์โน้ตทั้งหมดในคลังนี้ ไม่รวมโฟลเดอร์ระบบและคลังของโปรไฟล์อื่น
+pub fn note_files(vault: &Path) -> impl Iterator<Item = PathBuf> {
+    WalkDir::new(vault)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_skipped_dir(e.file_name()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.into_path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
 }
 
 fn is_skipped_dir(name: &std::ffi::OsStr) -> bool {
@@ -198,7 +210,7 @@ pub fn categories(vault: &Path, conn: &Connection) -> Result<Vec<Category>, Stri
     }
     for entry in WalkDir::new(vault)
         .into_iter()
-        .filter_entry(|e| !is_skipped_dir(e.file_name()))
+        .filter_entry(|e| e.depth() == 0 || !is_skipped_dir(e.file_name()))
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
@@ -228,11 +240,13 @@ pub fn save_note(vault: &Path, input: SaveNoteInput) -> Result<Note, String> {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let (dest_rel, slug) = if let Some(existing) = input.path.as_ref() {
         let old = abs_note_path(vault, existing);
-        let slug = Path::new(existing)
+        let base = Path::new(existing)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("note")
             .to_string();
+        // ย้ายหมวดแล้วชื่อไฟล์ชนกัน ต้องไม่เขียนทับโน้ตอื่น
+        let slug = crate::organize::unique_slug(vault, &category, &base, Some(existing));
         let new_rel = format!("{category}/{slug}.md");
         let new_abs = abs_note_path(vault, &new_rel);
         if old != new_abs {
@@ -244,6 +258,7 @@ pub fn save_note(vault: &Path, input: SaveNoteInput) -> Result<Note, String> {
             }
             let conn = db::open_db(vault)?;
             db::delete_note_index(&conn, existing)?;
+            crate::organize::apply_path_remap(vault, existing, &new_rel)?;
         }
         (new_rel, slug)
     } else {
@@ -255,6 +270,7 @@ pub fn save_note(vault: &Path, input: SaveNoteInput) -> Result<Note, String> {
             rel = format!("{category}/{slug}.md");
             n += 1;
         }
+        crate::space::drop_shares(vault, &rel)?;
         (rel, slug)
     };
     let note = Note {
@@ -308,18 +324,19 @@ pub fn read_note_file(vault: &Path, rel: &str) -> Result<Note, String> {
     Ok(note_parse::parse_note(&raw, &abs, vault))
 }
 
-pub fn state_payload(vault: PathBuf, ollama: crate::models::OllamaStatus) -> Result<LibraryState, String> {
+pub fn state_payload(vault: PathBuf) -> Result<LibraryState, String> {
     let conn = rebuild_index(&vault)?;
     let (categories, notes) = library_from_conn(&vault, &conn)?;
     Ok(LibraryState {
         vault_path: vault.to_string_lossy().to_string(),
         categories,
         notes,
-        ollama,
         trash_count: crate::trash::trash_count(&vault),
         starred_notes: crate::organize::load_stars(&vault).notes,
         starred_categories: crate::organize::load_stars(&vault).categories,
         category_colors: crate::organize::load_category_colors(&vault),
+        shared_notes: Vec::new(),
+        shares: crate::space::load_shares(&vault),
     })
 }
 
@@ -453,6 +470,9 @@ pub fn read_note_image(vault: &Path, note_path: &str, src: &str) -> Result<Strin
     let vault_c = vault.canonicalize().map_err(|e| e.to_string())?;
     let file_c = file.canonicalize().map_err(|_| "ไม่พบไฟล์รูป".to_string())?;
     if !file_c.starts_with(&vault_c) {
+        return Err("พาธรูปอยู่นอกคลัง".into());
+    }
+    if crate::space::in_profiles(&vault_c, &file_c) {
         return Err("พาธรูปอยู่นอกคลัง".into());
     }
     let bytes = fs::read(&file_c).map_err(|e| e.to_string())?;

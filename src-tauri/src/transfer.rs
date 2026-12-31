@@ -8,7 +8,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::auth::{self, AuthState, ProfileImport};
-use crate::vault;
+use crate::{space, vault};
 
 const CONTENT_KIND: &str = "noted-content";
 
@@ -43,8 +43,7 @@ impl TransferResult {
     }
 }
 
-pub fn write_content_zip(app: &AppHandle, dest: &Path) -> Result<usize, String> {
-    let vault = vault::resolve_vault(app)?;
+pub fn write_content_zip(vault: &Path, dest: &Path) -> Result<usize, String> {
     let file = File::create(dest).map_err(|e| e.to_string())?;
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -55,14 +54,17 @@ pub fn write_content_zip(app: &AppHandle, dest: &Path) -> Result<usize, String> 
         .map_err(|e| e.to_string())?;
 
     let mut count = 0;
-    for entry in WalkDir::new(&vault).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(vault)
+        .into_iter()
+        .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(space::PROFILES_DIR))
+        .filter_map(|e| e.ok()) {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
-        let rel = path.strip_prefix(&vault).map_err(|e| e.to_string())?;
+        let rel = path.strip_prefix(vault).map_err(|e| e.to_string())?;
         let name = rel.to_string_lossy().replace('\\', "/");
-        if skip_content_path(&name) {
+        if !space::portable(rel) {
             continue;
         }
         zip.start_file(&name, options).map_err(|e| e.to_string())?;
@@ -74,8 +76,7 @@ pub fn write_content_zip(app: &AppHandle, dest: &Path) -> Result<usize, String> 
     Ok(count)
 }
 
-pub fn import_content_zip(app: &AppHandle, src: &Path) -> Result<usize, String> {
-    let vault = vault::resolve_vault(app)?;
+pub fn import_content_zip(vault: &Path, src: &Path) -> Result<usize, String> {
     let file = File::open(src).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|_| "ไฟล์เนื้อหาอ่านไม่ได้".to_string())?;
     let mut found_manifest = false;
@@ -101,7 +102,7 @@ pub fn import_content_zip(app: &AppHandle, src: &Path) -> Result<usize, String> 
             found_manifest = true;
             continue;
         }
-        if skip_content_path(&name) {
+        if !space::portable(&enclosed) {
             continue;
         }
         let mut bytes = Vec::new();
@@ -118,11 +119,11 @@ pub fn import_content_zip(app: &AppHandle, src: &Path) -> Result<usize, String> 
         }
         fs::write(&dest, bytes).map_err(|e| e.to_string())?;
     }
-    vault::rebuild_index(&vault)?;
+    vault::rebuild_index(vault)?;
     Ok(files.len())
 }
 
-pub fn import_any(app: &AppHandle, state: &AuthState, src: &Path, token: &str) -> Result<TransferResult, String> {
+pub fn import_any(app: &AppHandle, state: &AuthState, vault: &Path, src: &Path, token: &str) -> Result<TransferResult, String> {
     let ext = src
         .extension()
         .and_then(|s| s.to_str())
@@ -133,14 +134,21 @@ pub fn import_any(app: &AppHandle, state: &AuthState, src: &Path, token: &str) -
         let imported: ProfileImport = auth::import_profile(app, state, &raw, token)?;
         return Ok(TransferResult {
             cancelled: false,
-            message: format!("นำเข้าโปรไฟล์ {} บัญชีแล้ว", imported.count),
+            message: if imported.trashed > 0 {
+                format!(
+                    "นำเข้าโปรไฟล์ {} บัญชีแล้ว ย้าย {} บัญชีที่ไม่อยู่ในไฟล์ไปถังขยะ",
+                    imported.count, imported.trashed
+                )
+            } else {
+                format!("นำเข้าโปรไฟล์ {} บัญชีแล้ว", imported.count)
+            },
             kind: "profile".into(),
             still_signed_in: imported.still_signed_in,
             user: imported.user,
         });
     }
     if ext == "zip" {
-        let count = import_content_zip(app, src)?;
+        let count = import_content_zip(vault, src)?;
         return Ok(TransferResult::done(
             "content",
             format!("นำเข้าเนื้อหา {count} ไฟล์แล้ว ไฟล์ชื่อซ้ำถูกเขียนทับ"),
@@ -167,8 +175,4 @@ pub fn bootstrap_import_profile(app: &AppHandle, src: &Path) -> Result<TransferR
         still_signed_in: false,
         user: None,
     })
-}
-
-fn skip_content_path(name: &str) -> bool {
-    name == "_index.sqlite" || name == "_trash" || name.starts_with("_trash/") || name.split('/').any(|p| p == "..")
 }

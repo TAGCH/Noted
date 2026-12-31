@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { TOKEN_KEY } from "./session";
 import { getLang } from "./i18n";
 import type {
   AiModelBoard,
@@ -9,6 +10,7 @@ import type {
   LoginAccount,
   LoginDirectory,
   ChatTurn,
+  DeletionPlan,
   LibraryState,
   LoginResult,
   Note,
@@ -18,26 +20,33 @@ import type {
   TrashedAccount,
   ExportNoteResult,
   NoteExportFormat,
+  OllamaStatus,
   TransferResult,
 } from "./types";
 
+/** คำสั่งที่แตะโน้ต แนบ token ให้หลังบ้านรู้ว่าเป็นคลังของใคร */
+function asMe<T>(command: string, args: Record<string, unknown> = {}) {
+  return invoke<T>(command, { ...args, token: sessionStorage.getItem(TOKEN_KEY) ?? "" });
+}
+
 export const api = {
-  loadLibrary: () => invoke<LibraryState>("load_library"),
-  pickVault: () => invoke<LibraryState>("pick_vault"),
-  getNote: (path: string) => invoke<Note>("get_note", { path }),
-  saveNote: (input: SaveNoteInput) => invoke<Note>("save_note", { input }),
-  deleteNote: (path: string) => invoke<void>("delete_note", { path }),
-  createCategory: (name: string) => invoke<string>("create_category", { name }),
-  deleteCategory: (name: string) => invoke<void>("delete_category", { name }),
-  searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
-  seedExamples: () => invoke<LibraryState>("seed_examples"),
+  loadLibrary: () => asMe<LibraryState>("load_library"),
+  ollamaStatus: () => asMe<OllamaStatus>("ollama_status"),
+  pickVault: () => asMe<LibraryState>("pick_vault"),
+  getNote: (path: string) => asMe<Note>("get_note", { path }),
+  saveNote: (input: SaveNoteInput) => asMe<Note>("save_note", { input }),
+  deleteNote: (path: string) => asMe<void>("delete_note", { path }),
+  createCategory: (name: string) => asMe<string>("create_category", { name }),
+  deleteCategory: (name: string) => asMe<void>("delete_category", { name }),
+  searchNotes: (query: string) => asMe<SearchHit[]>("search_notes", { query }),
+  seedExamples: () => asMe<LibraryState>("seed_examples"),
   aiModelBoard: () => invoke<AiModelBoard>("ai_model_board"),
   setAiModel: (id: string) => invoke<string>("set_ai_model", { id }),
   pullAiModel: (id: string) => invoke<string>("pull_ai_model", { id }),
-  askCase: (query: string) => invoke<AskResult>("ask_case", { query }),
-  chatCase: (messages: ChatTurn[]) => invoke<AskResult>("chat_case", { messages }),
+  askCase: (query: string) => asMe<AskResult>("ask_case", { query }),
+  chatCase: (messages: ChatTurn[]) => asMe<AskResult>("chat_case", { messages }),
   pickAttachImage: (category: string, notePath?: string | null) =>
-    invoke<AttachedImage | null>("pick_attach_image", {
+    asMe<AttachedImage | null>("pick_attach_image", {
       category,
       notePath: notePath ?? null,
       note_path: notePath ?? null,
@@ -49,7 +58,7 @@ export const api = {
     mime: string;
     dataBase64: string;
   }) =>
-    invoke<AttachedImage>("attach_image_bytes", {
+    asMe<AttachedImage>("attach_image_bytes", {
       input: {
         category: input.category,
         note_path: input.notePath ?? null,
@@ -59,21 +68,21 @@ export const api = {
       },
     }),
   readNoteImage: (notePath: string, src: string) =>
-    invoke<string>("read_note_image", { notePath, note_path: notePath, src }),
-  listTrash: () => invoke<TrashItem[]>("list_trash"),
-  restoreTrash: (id: string) => invoke<void>("restore_trash", { id }),
-  emptyTrash: () => invoke<number>("empty_trash"),
-  purgeTrashItem: (id: string) => invoke<void>("purge_trash_item", { id }),
+    asMe<string>("read_note_image", { notePath, note_path: notePath, src }),
+  listTrash: () => asMe<TrashItem[]>("list_trash"),
+  restoreTrash: (id: string) => asMe<void>("restore_trash", { id }),
+  emptyTrash: () => asMe<number>("empty_trash"),
+  purgeTrashItem: (id: string) => asMe<void>("purge_trash_item", { id }),
   renameCategory: (from: string, name: string) =>
-    invoke<string>("rename_category", { from, name }),
+    asMe<string>("rename_category", { from, name }),
   moveCategory: (from: string, newParent: string) =>
-    invoke<string>("move_category", { from, newParent, new_parent: newParent }),
-  renameNote: (path: string, title: string) => invoke<Note>("rename_note", { path, title }),
-  moveNote: (path: string, category: string) => invoke<Note>("move_note", { path, category }),
-  toggleStarNote: (path: string) => invoke<boolean>("toggle_star_note", { path }),
-  toggleStarCategory: (name: string) => invoke<boolean>("toggle_star_category", { name }),
+    asMe<string>("move_category", { from, newParent, new_parent: newParent }),
+  renameNote: (path: string, title: string) => asMe<Note>("rename_note", { path, title }),
+  moveNote: (path: string, category: string) => asMe<Note>("move_note", { path, category }),
+  toggleStarNote: (path: string) => asMe<boolean>("toggle_star_note", { path }),
+  toggleStarCategory: (name: string) => asMe<boolean>("toggle_star_category", { name }),
   setCategoryColor: (name: string, color?: string | null) =>
-    invoke<string>("set_category_color", { name, color: color ?? null }),
+    asMe<string>("set_category_color", { name, color: color ?? null }),
   authStatus: (token?: string | null) =>
     invoke<AuthStatus>("auth_status", { token: token ?? null }),
   setupAdmin: (username: string, displayName: string, password: string) =>
@@ -93,24 +102,24 @@ export const api = {
       display_name: displayName,
       password,
     }),
-  trashLoginAccount: (accountId: string, password: string) =>
-    invoke<void>("trash_login_account", {
-      accountId,
-      account_id: accountId,
-      password,
-    }),
+  shareNote: (path: string, userIds: string[]) => asMe<void>("share_note", { path, userIds }),
+  copySharedNote: (path: string) => asMe<Note>("copy_shared_note", { path }),
+  deletionPlan: (accountId: string) => invoke<DeletionPlan>("deletion_plan", { accountId }),
+  deleteAccount: (input: {
+    accountId: string;
+    password: string;
+    confirm: string;
+    successorId: string | null;
+    expectedMembers: string[];
+  }) => invoke<number>("delete_account", input),
+  transferAdmin: (token: string, successorId: string, password: string) =>
+    invoke<AuthUser>("transfer_admin", { token, successorId, password }),
   listTrashedAccounts: () => invoke<TrashedAccount[]>("list_trashed_accounts"),
-  restoreTrashedAccount: (accountId: string) =>
-    invoke<LoginAccount>("restore_trashed_account", {
-      accountId,
-      account_id: accountId,
-    }),
-  purgeTrashedAccount: (accountId: string) =>
-    invoke<void>("purge_trashed_account", {
-      accountId,
-      account_id: accountId,
-    }),
-  emptyAccountTrash: () => invoke<number>("empty_account_trash"),
+  restoreTrashedAccount: (accountId: string, password: string) =>
+    invoke<number>("restore_trashed_account", { accountId, password }),
+  purgeTrashedAccount: (accountId: string, password: string) =>
+    invoke<void>("purge_trashed_account", { accountId, password }),
+  emptyAccountTrash: (password: string) => invoke<number>("empty_account_trash", { password }),
   bootstrapImportProfile: () =>
     invoke<TransferResult>("bootstrap_import_profile", { lang: getLang() }),
   setPasswordRequired: (token: string, required: boolean) =>
@@ -124,7 +133,7 @@ export const api = {
     related: string[];
     updated: string;
     body: string;
-  }) => invoke<ExportNoteResult>("export_note", { input: { ...input, lang: getLang() } }),
+  }) => asMe<ExportNoteResult>("export_note", { input: { ...input, lang: getLang() } }),
   exportContent: (token: string) => invoke<TransferResult>("export_content", { token, lang: getLang() }),
   exportProfile: (token: string) => invoke<TransferResult>("export_profile", { token, lang: getLang() }),
   importTransfer: (token: string) => invoke<TransferResult>("import_transfer", { token, lang: getLang() }),
