@@ -1,19 +1,25 @@
 import { ClipboardEvent, MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { useAuth } from "./authContext";
-import type { LibraryState, Note, NoteExportFormat, NoteSummary, SearchHit, TrashItem } from "./types";
+import type { LibraryState, Note, NoteExportFormat, NoteSummary, OllamaStatus, SearchHit, TrashItem } from "./types";
 import { buildCategoryTree, inCategory, type CatNode } from "./categoryTree";
 import { ContextMenu, type ContextItem } from "./ContextMenu";
-import { CategoryColorPicker, FolderTree } from "./FolderTree";
+import { CategoryColorPicker, FolderTree, MoreIcon } from "./FolderTree";
 import { ChatPage } from "./ChatPage";
 import { beginDrag, endDrag, readDrag } from "./dnd";
-import { ReaderPane, emptyPane, isPaneDirty, paneFromNote, type PaneState } from "./ReaderPane";
+import { ShareDialog } from "./ShareDialog";
+import { ReaderPane, emptyPane, isPaneDirty, isSharedPath, paneFromNote, type PaneState } from "./ReaderPane";
 import { ModelsPage } from "./ModelsPage";
 import { OllamaGuidePage } from "./OllamaGuidePage";
 import { SettingsPage } from "./SettingsPage";
 import { Brand } from "./Brand";
 import { LanguageSwitch, localizeBackend, roleName, useI18n } from "./i18n";
 import { Sash, clamp, useStoredBool, useStoredNumber } from "./splitter";
+
+/** ค่าของ category เมื่อดูโน้ตที่คนอื่นแชร์มา ชื่อหมวดจริงมี : ไม่ได้ จึงไม่ชนกัน */
+const SHARED_VIEW = "shared://";
+
+const OLLAMA_UNKNOWN: OllamaStatus = { reachable: false, chat_model: null, embed_model: null, models: [], message: "" };
 
 type AppView = "library" | "chat" | "models" | "ollama" | "settings";
 
@@ -66,6 +72,10 @@ export default function App() {
   const allowAutosave = hasExt("autosave");
   const darkTheme = hasExt("theme-dark");
   const [lib, setLib] = useState<LibraryState | null>(null);
+  const [ollama, setOllama] = useState<OllamaStatus | null>(null);
+  const refreshSeq = useRef(0);
+  const ollamaTimer = useRef<number>();
+  const [navOpen, setNavOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<string | "all">("all");
   const [split, setSplit] = useState(false);
@@ -88,6 +98,7 @@ export default function App() {
   const [colorPicker, setColorPicker] = useState<{ path: string; x: number; y: number } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const editorsRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [confirm, setConfirm] = useState<{
     title: string;
@@ -99,6 +110,7 @@ export default function App() {
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [rootDropOver, setRootDropOver] = useState(false);
   const [exportNote, setExportNote] = useState<Note | null>(null);
+  const [shareNote, setShareNote] = useState<{ path: string; title: string } | null>(null);
   const [prompt, setPrompt] = useState<{
     title: string;
     label: string;
@@ -121,14 +133,31 @@ export default function App() {
   const saveDraftRef = useRef<(id: 0 | 1, stayEditing: boolean) => Promise<void>>(async () => {});
 
   async function refresh(next?: LibraryState) {
+    const seq = ++refreshSeq.current;
     const state = next ?? (await api.loadLibrary());
-    setLib(state);
-    setError(null);
+    // ถ้ามีการโหลดที่ใหม่กว่า ไม่เอาผลเก่ามาทับ
+    if (seq === refreshSeq.current) {
+      setLib(state);
+      setError(null);
+    }
+    window.clearTimeout(ollamaTimer.current);
+    ollamaTimer.current = window.setTimeout(() => void checkOllama(), 1500);
     return state;
+  }
+
+  /** ตรวจ Ollama แยกจากการโหลดคลัง หลังบ้านจะทำดัชนีโน้ตที่เปลี่ยนให้ AI ค้นไปด้วย */
+  async function checkOllama() {
+    try {
+      setOllama(await api.ollamaStatus());
+    } catch {
+      /* ออกจากระบบไปแล้ว หรือยังไม่พร้อม รอบหน้าค่อยตรวจใหม่ */
+    }
   }
 
   useEffect(() => {
     refresh().catch((e) => setError(String(e)));
+    void checkOllama();
+    return () => window.clearTimeout(ollamaTimer.current);
   }, []);
 
   useEffect(() => {
@@ -318,6 +347,8 @@ export default function App() {
   const starredNotes = useMemo(() => new Set(lib?.starred_notes ?? []), [lib]);
   const starredCats = useMemo(() => new Set(lib?.starred_categories ?? []), [lib]);
   const categoryColors = lib?.category_colors ?? {};
+  const inFolder = category !== "all" && category !== SHARED_VIEW;
+  const owners = useMemo(() => new Map((lib?.shared_notes ?? []).map((n) => [n.path, n.owner_name])), [lib]);
 
   function setCategoryColor(path: string, color: string | null) {
     api.setCategoryColor(path, color).then(() => refresh()).catch((e) => setError(String(e)));
@@ -338,12 +369,16 @@ export default function App() {
       return sortNotes(mapped, starredNotes, lang);
     }
     const list =
-      category === "all" ? lib.notes : lib.notes.filter((n) => inCategory(n.category, category));
+      category === SHARED_VIEW
+        ? lib.shared_notes
+        : category === "all"
+          ? lib.notes
+          : lib.notes.filter((n) => inCategory(n.category, category));
     return sortNotes(list, starredNotes, lang);
   }, [lib, category, hits, starredNotes, lang]);
 
   useEffect(() => {
-    if (category === "all") return;
+    if (category === "all" || category === SHARED_VIEW) return;
     setExpanded((prev) => {
       const next = { ...prev };
       let acc = "";
@@ -651,12 +686,12 @@ export default function App() {
   }
 
   function blankParent(): string {
-    if (hits || category === "all") return "";
+    if (hits || !inFolder) return "";
     return category;
   }
 
   function beginNewPost(cat?: string) {
-    const chosen = cat ?? (category === "all" ? lib?.categories[0]?.name ?? "general" : category);
+    const chosen = cat ?? (inFolder ? category : lib?.categories[0]?.name ?? "general");
     void requestLeave([activePane], () => setNewPostCategory(chosen));
   }
 
@@ -708,10 +743,17 @@ export default function App() {
     api.toggleStarNote(path).then(() => refresh()).catch((e) => setError(String(e)));
   }
 
+  // ปุ่ม ⋯ เปิดเมนูใต้ปุ่ม ส่วนคลิกขวาเปิดที่ตำแหน่งเมาส์
+  function menuPoint(event: ReactMouseEvent) {
+    if (event.type !== "click") return { x: event.clientX, y: event.clientY };
+    const rect = event.currentTarget.getBoundingClientRect();
+    return { x: rect.left, y: rect.bottom + 4 };
+  }
+
   function openMenu(event: ReactMouseEvent, items: ContextItem[]) {
     event.preventDefault();
     event.stopPropagation();
-    setCtx({ x: event.clientX, y: event.clientY, items });
+    setCtx({ ...menuPoint(event), items });
   }
 
   function placeItems(parent: string): ContextItem[] {
@@ -753,6 +795,7 @@ export default function App() {
     setCategory(node.path);
     setSearch("");
     setHits(null);
+    const point = menuPoint(event);
     const items: ContextItem[] = [
       { kind: "label", label: node.path },
       { kind: "item", label: t("newPostHere"), onSelect: () => beginNewPost(node.path) },
@@ -763,7 +806,14 @@ export default function App() {
       {
         kind: "item",
         label: t("cat.color"),
-        onSelect: () => setColorPicker({ path: node.path, x: event.clientX, y: event.clientY }),
+        onSelect: () => setColorPicker({ path: node.path, ...point }),
+      },
+      {
+        kind: "item",
+        label: starredCats.has(node.path) ? t("unstar") : t("star"),
+        onSelect: () => {
+          api.toggleStarCategory(node.path).then(() => refresh()).catch((e) => setError(String(e)));
+        },
       },
     ];
     if (node.children.length > 0) {
@@ -799,7 +849,21 @@ export default function App() {
     api.getNote(path).then(setExportNote).catch((e) => setError(String(e)));
   }
 
+  async function copyShared(path: string) {
+    try {
+      const saved = await api.copySharedNote(path);
+      await refresh();
+      setSearch("");
+      setHits(null);
+      setCategory(saved.category);
+      await openNote(saved.path);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   function openNoteMenu(event: ReactMouseEvent, note: NoteSummary, fromPane?: 0 | 1) {
+    const shared = isSharedPath(note.path);
     const items: ContextItem[] = [
       { kind: "label", label: note.title },
       {
@@ -815,6 +879,16 @@ export default function App() {
         onSelect: () => openToSide(note.path, fromPane).catch((e) => setError(String(e))),
       });
     }
+    if (shared) {
+      items.push(
+        { kind: "sep" },
+        { kind: "item", label: t("share.copy"), onSelect: () => void copyShared(note.path) },
+        { kind: "item", label: t("copyTitle"), onSelect: () => void copyText(note.title) },
+        { kind: "item", label: t("exportMenu"), onSelect: () => askExport(note.path, fromPane) },
+      );
+      openMenu(event, items);
+      return;
+    }
     items.push(
       {
         kind: "item",
@@ -828,6 +902,11 @@ export default function App() {
         kind: "item",
         label: starredNotes.has(note.path) ? t("unstar") : t("star"),
         onSelect: () => toggleNoteStar(note.path),
+      },
+      {
+        kind: "item",
+        label: t("share.menu"),
+        onSelect: () => setShareNote({ path: note.path, title: note.title }),
       },
       { kind: "sep" },
       { kind: "item", label: t("copyTitle"), onSelect: () => void copyText(note.title) },
@@ -881,6 +960,17 @@ export default function App() {
   return (
     <div className={`app${view === "chat" ? " chat-mode" : ""}${view === "settings" || view === "models" || view === "ollama" ? " settings-mode" : ""}`}>
       <header className="topbar">
+        {view === "library" && (
+          <button
+            type="button"
+            className="nav-toggle"
+            aria-label={t("categories")}
+            aria-expanded={navOpen}
+            onClick={() => setNavOpen((v) => !v)}
+          >
+            ☰
+          </button>
+        )}
         <Brand />
         <div className="view-tabs">
           <button
@@ -1002,8 +1092,14 @@ export default function App() {
       </header>
 
       <div className="workspace" ref={workspaceRef}>
+      {navOpen && view === "library" && <div className="nav-backdrop" onClick={() => setNavOpen(false)} />}
       <aside
-        className={`sidebar${view !== "library" ? " is-hidden" : ""}`}
+        className={`sidebar${view !== "library" ? " is-hidden" : ""}${navOpen ? " nav-open" : ""}`}
+        onClick={(e) => {
+          // จอแคบ: เลือกหมวดหรือกดปุ่มแล้วปิดแถบ ยกเว้นปุ่มกางหมวดกับเมนู ⋯
+          const button = (e.target as HTMLElement).closest("button");
+          if (button && !button.matches(".chevron, .more-btn")) setNavOpen(false);
+        }}
         style={{ width: sidebarW, flexBasis: sidebarW }}
         onContextMenu={(e) => {
           const target = e.target as HTMLElement;
@@ -1011,8 +1107,18 @@ export default function App() {
           openPlaceMenu(e, blankParent());
         }}
       >
-        <h2>{t("categories")}</h2>
-        <p className="drag-hint">{t("dragHint")}</p>
+        <div className="col-head">
+          <h2>{t("categories")}</h2>
+          <button
+            type="button"
+            className="head-add"
+            title={t("newCat")}
+            aria-label={t("newCat")}
+            onClick={() => beginNewCategory("")}
+          >
+            +
+          </button>
+        </div>
         <button
           className={`cat ${category === "all" && !hits ? "active" : ""} ${rootDropOver ? "drop-over" : ""}`}
           onClick={() => {
@@ -1059,8 +1165,20 @@ export default function App() {
             if (data?.type === "category") dropCategory(data.path, "");
           }}
         >
-          {t("all")} <small>{lib.notes.length}</small>
+          <span>{t("all")}</span> <small>{lib.notes.length}</small>
         </button>
+        {(lib.shared_notes.length > 0 || category === SHARED_VIEW) && (
+          <button
+            className={`cat ${category === SHARED_VIEW && !hits ? "active" : ""}`}
+            onClick={() => {
+              setCategory(SHARED_VIEW);
+              setSearch("");
+              setHits(null);
+            }}
+          >
+            <span>{t("share.withMe")}</span> <small>{lib.shared_notes.length}</small>
+          </button>
+        )}
         <FolderTree
           nodes={folderTree}
           selected={hits ? "" : category}
@@ -1072,14 +1190,8 @@ export default function App() {
             setSearch("");
             setHits(null);
           }}
-          onToggle={(path) =>
-            setExpanded((prev) => ({ ...prev, [path]: !(prev[path] ?? false) }))
-          }
+          onToggle={(path, open) => setExpanded((prev) => ({ ...prev, [path]: open }))}
           onEnsureOpen={(path) => setExpanded((prev) => ({ ...prev, [path]: true }))}
-          onStar={(path) => {
-            api.toggleStarCategory(path).then(() => refresh()).catch((e) => setError(String(e)));
-          }}
-          onColor={setCategoryColor}
           onDropNote={(notePath, dest) => dropNote(notePath, dest)}
           onDropCategory={(from, parent) => dropCategory(from, parent)}
           onContextMenu={openCategoryMenu}
@@ -1089,23 +1201,10 @@ export default function App() {
             <button className="secondary" onClick={() => beginNewPost()}>
               {t("side.post")}
             </button>
-            <button className="secondary" onClick={() => beginNewCategory(category === "all" ? "" : category)}>
-              {category === "all" ? t("side.cat") : t("side.subcat")}
+            <button className="secondary" onClick={() => beginNewCategory(inFolder ? category : "")}>
+              {inFolder ? t("side.subcat") : t("side.cat")}
             </button>
-            {category !== "all" && (
-              <>
-                <button className="secondary" onClick={() => askRenameCategoryPath(category)}>
-                  {t("rename")}
-                </button>
-                <button className="secondary" onClick={() => askMoveCategoryPath(category)}>
-                  {t("move")}
-                </button>
-                <button className="danger side-span" onClick={() => removeCategoryPath(category)}>
-                  {t("deleteCat")}
-                </button>
-              </>
-            )}
-            <button className="danger side-span" onClick={() => openTrash().catch((e) => setError(String(e)))}>
+            <button className="secondary side-span" onClick={() => openTrash().catch((e) => setError(String(e)))}>
               {t("trash")}{lib.trash_count ? ` (${lib.trash_count})` : ""}
             </button>
           </div>
@@ -1124,9 +1223,13 @@ export default function App() {
           </div>
           )}
         </div>
-        <div className={`status ${lib.ollama.reachable ? "ok" : "bad"}`}>{localizeBackend(lib.ollama.message)}</div>
-        {lib.ollama.chat_model && (
-          <div className="status">{t("chatModel", { model: lib.ollama.chat_model })}</div>
+        {ollama ? (
+          <div className={`status ${ollama.reachable ? "ok" : "bad"}`}>{localizeBackend(ollama.message)}</div>
+        ) : (
+          <div className="status">{t("ollama.checking")}</div>
+        )}
+        {ollama?.chat_model && (
+          <div className="status">{t("chatModel", { model: ollama.chat_model })}</div>
         )}
         <div className="vault">{lib.vault_path}</div>
       </aside>
@@ -1143,7 +1246,7 @@ export default function App() {
 
       <ChatPage
         hidden={view !== "chat"}
-        ollama={lib.ollama}
+        ollama={ollama ?? OLLAMA_UNKNOWN}
         allowOcr={allowOcr}
         onOpenNote={(path) => openNoteFromChat(path).catch((e) => setError(String(e)))}
         onOpenOllamaGuide={() => goView("ollama")}
@@ -1151,18 +1254,16 @@ export default function App() {
       {allowChat && (
         <ModelsPage
           hidden={view !== "models"}
-          onChanged={() => {
-            refresh().catch((e) => setError(String(e)));
-          }}
+          onChanged={() => void checkOllama()}
           onOpenGuide={() => goView("ollama")}
         />
       )}
       {allowChat && (
         <OllamaGuidePage
           hidden={view !== "ollama"}
-          reachable={lib.ollama.reachable}
-          message={lib.ollama.message}
-          onRecheck={() => refresh()}
+          reachable={ollama?.reachable ?? false}
+          message={ollama?.message ?? ""}
+          onRecheck={checkOllama}
           onOpenModels={() => goView("models")}
         />
       )}
@@ -1173,6 +1274,7 @@ export default function App() {
         }}
       />
       <section
+        ref={listRef}
         className={`list-col${view !== "library" ? " is-hidden" : ""}`}
         style={{ width: listW, flexBasis: listW }}
         onContextMenu={(e) => {
@@ -1181,27 +1283,32 @@ export default function App() {
           openPlaceMenu(e, blankParent());
         }}
       >
-        <h2>
-          {hits ? t("searchResults", { count: hits.length }) : category === "all" ? t("posts") : category}
-        </h2>
-        <p className="list-hint">
-          {allowSplit
-            ? t("listHintSplit")
-            : t("listHint")}
-        </p>
+        <div className="col-head">
+          <h2 title={hits || !inFolder ? undefined : category}>
+            {hits
+              ? t("searchResults", { count: hits.length })
+              : category === "all"
+                ? t("allNotes")
+                : category === SHARED_VIEW
+                  ? t("share.withMe")
+                : category.split("/").join(" › ")}
+          </h2>
+          {!hits && category !== SHARED_VIEW && (
+            <button type="button" className="head-new" onClick={() => beginNewPost()}>
+              + {t("side.post")}
+            </button>
+          )}
+        </div>
         {visibleNotes.length === 0 && <div className="empty">{t("emptyList")}</div>}
         {visibleNotes.map((n) => (
           <div
             key={n.path}
             className={`note-card ${panes[activePane].path === n.path ? "active" : panes[0].path === n.path || panes[1].path === n.path ? "open" : ""}`}
-            draggable
+            draggable={!isSharedPath(n.path)}
             onDragStart={(e) => beginDrag({ type: "note", path: n.path }, e)}
             onDragEnd={() => endDrag()}
             onContextMenu={(e) => openNoteMenu(e, n)}
           >
-            <span className="drag-grip light" title={t("dragMove")} aria-hidden>
-              ⋮⋮
-            </span>
             <div
               className="note-card-main"
               role="button"
@@ -1221,10 +1328,13 @@ export default function App() {
               }}
             >
               <strong>
-                {starredNotes.has(n.path) ? "★ " : ""}
                 {n.title}
               </strong>
-              <div className="meta">{n.category}</div>
+              <div className="meta">
+                {n.category}
+                {owners.has(n.path) && ` · ${t("share.from", { name: owners.get(n.path) ?? "" })}`}
+                {lib.shares[n.path]?.length > 0 && ` · ${t("share.count", { count: lib.shares[n.path].length })}`}
+              </div>
               {n.tags.length > 0 && (
                 <div className="tags compact">
                   {n.tags.slice(0, 4).map((t) => (
@@ -1250,19 +1360,7 @@ export default function App() {
               ⊞
             </button>
             )}
-            <button
-              type="button"
-              className="split-side-btn"
-              draggable={false}
-              title={t("export")}
-              aria-label={t("exportNamed", { title: n.title })}
-              onClick={(e) => {
-                e.stopPropagation();
-                askExport(n.path);
-              }}
-            >
-              ↓
-            </button>
+            {!isSharedPath(n.path) && (
             <button
               type="button"
               className={`star-btn light ${starredNotes.has(n.path) ? "on" : ""}`}
@@ -1275,6 +1373,18 @@ export default function App() {
             >
               {starredNotes.has(n.path) ? "★" : "☆"}
             </button>
+            )}
+            <button
+              type="button"
+              className="more-btn light"
+              draggable={false}
+              title={t("more")}
+              aria-label={t("moreNamed", { title: n.title })}
+              aria-haspopup="menu"
+              onClick={(e) => openNoteMenu(e, n)}
+            >
+              <MoreIcon />
+            </button>
           </div>
         ))}
       </section>
@@ -1283,16 +1393,16 @@ export default function App() {
         <Sash
           label={t("sash.list")}
           onDrag={(x) => {
-            const box = workspaceRef.current?.getBoundingClientRect();
+            const box = listRef.current?.getBoundingClientRect();
             if (!box) return;
-            setListW(clamp(x - box.left - sidebarW - 5, 180, 520));
+            setListW(clamp(x - box.left, 180, 520));
           }}
         />
       )}
 
       <div
         ref={editorsRef}
-        className={`editors${view !== "library" ? " is-hidden" : ""}`}
+        className={`editors${split ? " is-split" : ""}${view !== "library" ? " is-hidden" : ""}`}
       >
         <div
           className="editor-pane"
@@ -1327,6 +1437,13 @@ export default function App() {
           onDelete={() => removeNote(0)}
           onExport={() => {
             if (panes[0].path) askExport(panes[0].path, 0);
+          }}
+          onShare={() => {
+            const note = panes[0].note;
+            if (note) setShareNote({ path: note.path, title: note.title });
+          }}
+          onCopy={() => {
+            if (panes[0].path) void copyShared(panes[0].path);
           }}
           onOpenPath={(path) => openNote(path).catch((e) => setError(String(e)))}
           onSplit={() => startSplit(0)}
@@ -1390,6 +1507,13 @@ export default function App() {
               onDelete={() => removeNote(1)}
               onExport={() => {
                 if (panes[1].path) askExport(panes[1].path, 1);
+              }}
+              onShare={() => {
+                const note = panes[1].note;
+                if (note) setShareNote({ path: note.path, title: note.title });
+              }}
+              onCopy={() => {
+                if (panes[1].path) void copyShared(panes[1].path);
               }}
               onOpenPath={(path) => {
                 void requestLeave([1], () => {
@@ -1457,6 +1581,16 @@ export default function App() {
             setCategory(created);
             setCatParent(null);
           }}
+        />
+      )}
+      {shareNote && user && (
+        <ShareDialog
+          title={shareNote.title}
+          path={shareNote.path}
+          meId={user.id}
+          sharedWith={lib.shares[shareNote.path] ?? []}
+          onClose={() => setShareNote(null)}
+          onSaved={() => refresh()}
         />
       )}
       {exportNote && (

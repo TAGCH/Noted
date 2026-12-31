@@ -44,12 +44,36 @@ pub struct LibraryState {
     pub vault_path: String,
     pub categories: Vec<Category>,
     pub notes: Vec<NoteSummary>,
-    pub ollama: OllamaStatus,
     pub trash_count: usize,
     pub starred_notes: Vec<String>,
     pub starred_categories: Vec<String>,
     #[serde(default)]
     pub category_colors: BTreeMap<String, String>,
+    /// โน้ตที่โปรไฟล์อื่นแชร์มาให้
+    pub shared_notes: Vec<SharedSummary>,
+    /// โน้ตของฉันที่แชร์อยู่ -> รหัสบัญชีที่อ่านได้
+    pub shares: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedSummary {
+    #[serde(flatten)]
+    pub note: NoteSummary,
+    pub owner_name: String,
+}
+
+impl From<&Note> for NoteSummary {
+    fn from(note: &Note) -> Self {
+        Self {
+            path: note.path.clone(),
+            slug: note.slug.clone(),
+            title: note.title.clone(),
+            category: note.category.clone(),
+            tags: note.tags.clone(),
+            updated: note.updated.clone(),
+            snippet: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

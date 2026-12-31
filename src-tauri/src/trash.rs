@@ -14,6 +14,16 @@ fn item_dir(vault: &Path, id: &str) -> PathBuf {
     trash_root(vault).join(id)
 }
 
+/// รหัสมาจากหน้าจอ ต้องไม่ชี้ออกนอกถังขยะ
+fn existing_item(vault: &Path, id: &str) -> Result<PathBuf, String> {
+    let dir = item_dir(vault, id);
+    let safe = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !safe || !dir.exists() {
+        return Err("ไม่พบรายการในถังขยะ".into());
+    }
+    Ok(dir)
+}
+
 fn new_id() -> String {
     Local::now().format("%Y%m%d-%H%M%S-%f").to_string()
 }
@@ -133,6 +143,7 @@ pub fn trash_note(vault: &Path, rel: &str, title: &str) -> Result<TrashItem, Str
         note_count: 1,
     };
     write_meta(&dir, &item)?;
+    crate::space::drop_shares(vault, rel)?;
     Ok(item)
 }
 
@@ -168,6 +179,7 @@ pub fn trash_category(vault: &Path, name: &str) -> Result<TrashItem, String> {
         note_count: notes,
     };
     write_meta(&trash_dir, &item)?;
+    crate::space::drop_shares(vault, &item.original_path)?;
     Ok(item)
 }
 
@@ -186,10 +198,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 pub fn restore(vault: &Path, id: &str) -> Result<String, String> {
-    let dir = item_dir(vault, id);
-    if !dir.exists() {
-        return Err("ไม่พบรายการในถังขยะ".into());
-    }
+    let dir = existing_item(vault, id)?;
     let item = read_meta(&dir)?;
     match item.kind.as_str() {
         "note" => {
@@ -266,9 +275,6 @@ pub fn empty_trash(vault: &Path) -> Result<usize, String> {
 }
 
 pub fn purge_one(vault: &Path, id: &str) -> Result<(), String> {
-    let dir = item_dir(vault, id);
-    if !dir.exists() {
-        return Err("ไม่พบรายการในถังขยะ".into());
-    }
+    let dir = existing_item(vault, id)?;
     fs::remove_dir_all(&dir).map_err(|e| e.to_string())
 }

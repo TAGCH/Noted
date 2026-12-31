@@ -64,11 +64,12 @@ export type LibraryState = {
   vault_path: string;
   categories: Category[];
   notes: NoteSummary[];
-  ollama: OllamaStatus;
   trash_count: number;
   starred_notes: string[];
   starred_categories: string[];
   category_colors: Record<string, string>;
+  shared_notes: (NoteSummary & { owner_name: string })[];
+  shares: Record<string, string[]>;
 };
 
 export type SearchHit = {
@@ -172,4 +173,14 @@ export type TransferResult = {
 export type LoginResult = {
   token: string;
   user: AuthUser;
+};
+
+export type DeletionPlan = {
+  is_admin: boolean;
+  last_admin: boolean;
+  members: LoginAccount[];
+  successors: LoginAccount[];
+  own_notes: number;
+  member_notes: number;
+  confirm_text: string;
 };

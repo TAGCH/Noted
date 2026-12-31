@@ -15,6 +15,8 @@ export type PaneState = {
   relatedText: string;
 };
 
+export const isSharedPath = (path: string | null | undefined) => Boolean(path?.startsWith("shared://"));
+
 export const emptyPane = (): PaneState => ({
   path: null,
   note: null,
@@ -80,6 +82,8 @@ export function ReaderPane({
   onStar,
   onDelete,
   onExport,
+  onShare,
+  onCopy,
   onOpenPath,
   onSplit,
   onClose,
@@ -113,6 +117,8 @@ export function ReaderPane({
   onStar: () => void;
   onDelete: () => void;
   onExport: () => void;
+  onShare: () => void;
+  onCopy: () => void;
   onOpenPath: (path: string) => void;
   onSplit: () => void;
   onClose: () => void;
@@ -126,6 +132,8 @@ export function ReaderPane({
   const { note, draft, editing } = pane;
   const { t } = useI18n();
   const [ocrOpen, setOcrOpen] = useState(false);
+  const shared = isSharedPath(note?.path);
+  const owner = lib.shared_notes.find((n) => n.path === note?.path)?.owner_name;
 
   function insertText(snippet: string) {
     if (!draft) return;
@@ -192,40 +200,55 @@ export function ReaderPane({
                 {t("backChat")}
               </button>
             )}
-            <button
-              className="secondary"
-              onClick={() => {
-                onTags(draft.tags.join(", "));
-                onRelated(draft.related.join(", "));
-                onEdit();
-              }}
-            >
-              {t("edit")}
-            </button>
-            {allowOcr && (
-              <button className="secondary" onClick={() => setOcrOpen(true)}>
-                {t("ocr")}
-              </button>
+            {shared && (
+              <button onClick={onCopy}>{t("share.copy")}</button>
             )}
-            <button className="secondary" onClick={onRename}>
-              {t("rename")}
-            </button>
-            <button className="secondary" onClick={onMove}>
-              {t("movePost")}
-            </button>
-            <button className="secondary" onClick={onStar}>
-              {starred.has(note.path) ? t("unstar") : t("star")}
-            </button>
+            {!shared && (
+              <>
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    onTags(draft.tags.join(", "));
+                    onRelated(draft.related.join(", "));
+                    onEdit();
+                  }}
+                >
+                  {t("edit")}
+                </button>
+                {allowOcr && (
+                  <button className="secondary" onClick={() => setOcrOpen(true)}>
+                    {t("ocr")}
+                  </button>
+                )}
+                <button className="secondary" onClick={onRename}>
+                  {t("rename")}
+                </button>
+                <button className="secondary" onClick={onMove}>
+                  {t("movePost")}
+                </button>
+                <button className="secondary" onClick={onStar}>
+                  {starred.has(note.path) ? t("unstar") : t("star")}
+                </button>
+                <button className="secondary" onClick={onShare}>
+                  {t("share.menu")}
+                </button>
+              </>
+            )}
             <button className="secondary" onClick={onExport}>
               {t("export")}
             </button>
-            <button className="danger" onClick={onDelete}>
-              {t("delete")}
-            </button>
+            {!shared && (
+              <button className="danger" onClick={onDelete}>
+                {t("delete")}
+              </button>
+            )}
           </div>
           <h1 style={{ marginTop: 0 }}>{note.title}</h1>
           <div className="meta">
             {t("updated", { category: note.category, date: note.updated || "—" })}
+            {shared && ` · ${t("share.from", { name: owner ?? "" })} · ${t("share.readOnly")}`}
+            {!shared && lib.shares[note.path]?.length > 0 &&
+              ` · ${t("share.count", { count: lib.shares[note.path].length })}`}
           </div>
           <div className="tags">
             {note.tags.map((t) => (

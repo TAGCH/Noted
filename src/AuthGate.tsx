@@ -1,6 +1,8 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { DeleteAccountDialog } from "./AccountDialogs";
 import { Brand } from "./Brand";
+import { PasswordField } from "./PasswordField";
 import { useAuth } from "./authContext";
 import { LanguageSwitch, localizeBackend, roleName, translate, useI18n } from "./i18n";
 import type { LoginAccount, TrashedAccount } from "./types";
@@ -123,15 +125,19 @@ function Landing({
           <button type="button" className="landing-cta" disabled={busy || !onStart} onClick={onStart}>
             {busy ? t("landing.opening") : needsSetup ? t("landing.first") : t("landing.choose")}
           </button>
-          <button
-            type="button"
-            className="secondary landing-secondary"
-            disabled={busy || importBusy}
-            onClick={() => void importProfile()}
-          >
-            {importBusy ? t("landing.importBusy") : t("landing.importProfile")}
-          </button>
-          <p className="landing-import-hint">{t("landing.importHint")}</p>
+          {needsSetup && (
+            <>
+              <button
+                type="button"
+                className="secondary landing-secondary"
+                disabled={busy || importBusy}
+                onClick={() => void importProfile()}
+              >
+                {importBusy ? t("landing.importBusy") : t("landing.importProfile")}
+              </button>
+              <p className="landing-import-hint">{t("landing.importHint")}</p>
+            </>
+          )}
         </div>
       </section>
     </div>
@@ -139,7 +145,14 @@ function Landing({
 }
 
 function SetupForm({ onBack }: { onBack: () => void }) {
-  const { setupAdmin } = useAuth();
+  const { setupAdmin, refreshStatus } = useAuth();
+  const [trashed, setTrashed] = useState<TrashedAccount[]>([]);
+  const [showTrash, setShowTrash] = useState(false);
+
+  useEffect(() => {
+    api.listTrashedAccounts().then(setTrashed).catch(() => setTrashed([]));
+  }, []);
+
   const [displayName, setDisplayName] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -167,6 +180,16 @@ function SetupForm({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="auth-screen">
+      {showTrash && (
+        <ProfileTrashDialog
+          items={trashed}
+          onClose={() => setShowTrash(false)}
+          onChanged={async () => {
+            setTrashed(await api.listTrashedAccounts());
+            await refreshStatus();
+          }}
+        />
+      )}
       <form className="auth-card" onSubmit={onSubmit}>
         <div className="auth-tools">
           <LanguageSwitch />
@@ -200,6 +223,11 @@ function SetupForm({ onBack }: { onBack: () => void }) {
         <button type="submit" disabled={busy}>
           {busy ? t("creating") : t("createAndEnter")}
         </button>
+        {trashed.length > 0 && (
+          <button type="button" className="secondary gate-home-below" onClick={() => setShowTrash(true)}>
+            {t("setup.restore", { count: trashed.length })}
+          </button>
+        )}
         <button type="button" className="secondary gate-home-below" onClick={onBack}>
           {t("home")}
         </button>
@@ -215,7 +243,7 @@ type ProfileDialog =
   | { kind: "trash" };
 
 function LoginForm({ onBack }: { onBack: () => void }) {
-  const { login } = useAuth();
+  const { login, refreshStatus } = useAuth();
   const [accounts, setAccounts] = useState<LoginAccount[] | null>(null);
   const [trashed, setTrashed] = useState<TrashedAccount[]>([]);
   const [passwordRequired, setPasswordRequired] = useState(true);
@@ -414,14 +442,14 @@ function LoginForm({ onBack }: { onBack: () => void }) {
         />
       )}
       {dialog?.kind === "delete" && (
-        <ProfileDeleteDialog
+        <DeleteAccountDialog
           account={dialog.account}
-          passwordRequired={passwordRequired}
           onClose={() => setDialog(null)}
           onDeleted={async () => {
             setDialog(null);
-            if (selectedId === dialog.account.id) setSelectedId(null);
+            setSelectedId(null);
             await reload();
+            await refreshStatus();
           }}
         />
       )}
@@ -594,65 +622,6 @@ function ProfileEditDialog({
   );
 }
 
-function ProfileDeleteDialog({
-  account,
-  passwordRequired,
-  onClose,
-  onDeleted,
-}: {
-  account: LoginAccount;
-  passwordRequired: boolean;
-  onClose: () => void;
-  onDeleted: () => Promise<void>;
-}) {
-  const { t } = useI18n();
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await api.trashLoginAccount(account.id, password);
-      await onDeleted();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="modal-bg" onClick={onClose}>
-      <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={onSubmit}>
-        <h3>{t("profile.deleteTitle")}</h3>
-        <p>{t("profile.deleteLead", { name: account.display_name })}</p>
-        {passwordRequired && (
-          <PasswordField
-            label={t("profile.confirmPassword")}
-            value={password}
-            onChange={setPassword}
-            autoComplete="current-password"
-            autoFocus
-            required
-          />
-        )}
-        {error && <p className="auth-error">{localizeBackend(error)}</p>}
-        <div className="modal-actions">
-          <button type="button" className="secondary" onClick={onClose}>
-            {t("cancel")}
-          </button>
-          <button type="submit" className="danger" disabled={busy || (passwordRequired && !password)}>
-            {busy ? t("deletingProfile") : t("profile.deleteConfirm")}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
 function ProfileTrashDialog({
   items,
   onClose,
@@ -664,6 +633,7 @@ function ProfileTrashDialog({
 }) {
   const { t, lang } = useI18n();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const list = items;
 
@@ -671,7 +641,7 @@ function ProfileTrashDialog({
     setBusyId(id);
     setError(null);
     try {
-      await api.restoreTrashedAccount(id);
+      await api.restoreTrashedAccount(id, password);
       await onChanged();
     } catch (err) {
       setError(String(err));
@@ -685,7 +655,7 @@ function ProfileTrashDialog({
     setBusyId(item.id);
     setError(null);
     try {
-      await api.purgeTrashedAccount(item.id);
+      await api.purgeTrashedAccount(item.id, password);
       await onChanged();
     } catch (err) {
       setError(String(err));
@@ -699,7 +669,7 @@ function ProfileTrashDialog({
     setBusyId("all");
     setError(null);
     try {
-      await api.emptyAccountTrash();
+      await api.emptyAccountTrash(password);
       await onChanged();
     } catch (err) {
       setError(String(err));
@@ -718,6 +688,12 @@ function ProfileTrashDialog({
           <p className="gate-lead">{t("profile.trashEmpty")}</p>
         ) : (
           <div>
+            <PasswordField
+              label={t("profile.trashPassword")}
+              value={password}
+              onChange={setPassword}
+              autoComplete="off"
+            />
             {list.map((item) => (
               <div key={item.id} className="trash-row">
                 <div>
@@ -727,10 +703,10 @@ function ProfileTrashDialog({
                   </div>
                 </div>
                 <div className="row-actions">
-                  <button type="button" className="secondary" disabled={busyId !== null} onClick={() => void restore(item.id)}>
+                  <button type="button" className="secondary" disabled={busyId !== null || !password} onClick={() => void restore(item.id)}>
                     {t("restore")}
                   </button>
-                  <button type="button" className="danger" disabled={busyId !== null} onClick={() => void purge(item)}>
+                  <button type="button" className="danger" disabled={busyId !== null || !password} onClick={() => void purge(item)}>
                     {t("purge")}
                   </button>
                 </div>
@@ -740,7 +716,7 @@ function ProfileTrashDialog({
         )}
         <div className="modal-actions">
           {list.length > 0 && (
-            <button type="button" className="danger" disabled={busyId !== null} onClick={() => void emptyAll()}>
+            <button type="button" className="danger" disabled={busyId !== null || !password} onClick={() => void emptyAll()}>
               {t("profile.clearTrash")}
             </button>
           )}
@@ -757,71 +733,6 @@ function formatWhen(iso: string, lang: string) {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
   return dt.toLocaleString(lang === "en" ? "en-US" : "th-TH");
-}
-
-function PasswordField({
-  label,
-  value,
-  onChange,
-  autoComplete,
-  autoFocus,
-  required,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  autoComplete?: string;
-  autoFocus?: boolean;
-  required?: boolean;
-}) {
-  const [visible, setVisible] = useState(false);
-  const { t } = useI18n();
-  return (
-    <label className="field">
-      {label}
-      <span className="password-wrap">
-        <input
-          type={visible ? "text" : "password"}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          autoComplete={autoComplete}
-          autoFocus={autoFocus}
-          required={required}
-        />
-        <button
-          type="button"
-          className="password-toggle"
-          aria-label={visible ? t("hidePassword") : t("showPassword")}
-          aria-pressed={visible}
-          onClick={() => setVisible((v) => !v)}
-        >
-          {visible ? <EyeOffIcon /> : <EyeIcon />}
-        </button>
-      </span>
-    </label>
-  );
-}
-
-function EyeIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" stroke="currentColor" strokeWidth="1.8" />
-      <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  );
-}
-
-function EyeOffIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M3 3l18 18M10.5 10.7A3 3 0 0 0 12 15a3 3 0 0 0 2.3-1.1M9.9 5.2A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-4.1 4.8M6.1 6.3C3.8 7.9 2 12 2 12s3.5 7 10 7c1.5 0 2.9-.3 4.1-.9"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
 }
 
 function SearchIcon() {

@@ -1,7 +1,9 @@
 use crate::db::{self, StoredEmbedding};
 use crate::models::{Note, NoteSummary, OllamaStatus};
 use serde::Deserialize;
-use std::path::Path;
+use crate::space::SharedNote;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const OLLAMA: &str = "http://127.0.0.1:11434";
@@ -103,6 +105,8 @@ fn pick_model(models: &[String], preferred: Option<&str>, hints: &[&str]) -> Opt
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
+        // พอร์ตในเครื่องต่อได้ทันที ถ้า Ollama ปิดอยู่ Windows จะลองซ้ำราว 2 วินาที
+        .connect_timeout(Duration::from_millis(500))
         .timeout(Duration::from_secs(120))
         .build()
         .expect("http client")
@@ -176,6 +180,19 @@ pub async fn answer_in_thai(
     chat(model, &messages).await
 }
 
+static INDEXING: AtomicBool = AtomicBool::new(false);
+
+/// ทำดัชนีความหมายเบื้องหลัง ทีละงาน ที่ตกค้างแชทจะทำต่อก่อนตอบ
+pub fn index_in_background(vault: PathBuf, model: String) {
+    if INDEXING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _ = index_embeddings(&vault, &model).await;
+        INDEXING.store(false, Ordering::SeqCst);
+    });
+}
+
 pub async fn index_embeddings(vault: &Path, model: &str) -> Result<usize, String> {
     let pending: Vec<(String, i64, String)> = {
         let conn = db::open_db(vault)?;
@@ -197,6 +214,10 @@ pub async fn index_embeddings(vault: &Path, model: &str) -> Result<usize, String
         match embed_text(model, &text).await {
             Ok(vec) => {
                 let conn = db::open_db(vault)?;
+                // ระหว่างรอโมเดล โน้ตอาจถูกแก้หรือลบไปแล้ว
+                if db::note_mtime(&conn, &path)? != Some(mtime) {
+                    continue;
+                }
                 db::upsert_embedding(&conn, &path, mtime, &vec)?;
                 updated += 1;
             }
@@ -274,20 +295,25 @@ fn expand_terms(terms: &[String]) -> Vec<String> {
 
 pub async fn retrieve(
     vault: &Path,
+    shared: &[SharedNote],
+    shared_vectors: Vec<StoredEmbedding>,
     query: &str,
     embed_model: Option<&str>,
 ) -> Result<(Vec<NoteSummary>, bool), String> {
     let terms = expand_terms(&db::query_terms(query));
     let mut ranked: Vec<(f32, String)> = Vec::new();
     {
-        let conn = db::open_db(vault)?;
-        let fts = db::search_notes(&conn, query)?;
-        for (i, hit) in fts.iter().take(12).enumerate() {
-            ranked.push((2.4 - (i as f32 * 0.08), hit.path.clone()));
+        let mut sources = vec![db::open_db(vault)?];
+        if !shared.is_empty() {
+            sources.push(db::memory_db(shared.iter().map(|s| &s.note))?);
         }
-        let lexical = db::rank_notes_by_terms(&conn, &terms)?;
-        for (i, (score, path)) in lexical.into_iter().take(12).enumerate() {
-            ranked.push((score + 1.5 - (i as f32 * 0.05), path));
+        for conn in &sources {
+            for (i, hit) in db::search_notes(conn, query)?.iter().take(12).enumerate() {
+                ranked.push((2.4 - (i as f32 * 0.08), hit.path.clone()));
+            }
+            for (i, (score, path)) in db::rank_notes_by_terms(conn, &terms)?.into_iter().take(12).enumerate() {
+                ranked.push((score + 1.5 - (i as f32 * 0.05), path));
+            }
         }
     }
 
@@ -301,6 +327,7 @@ pub async fn retrieve(
             };
             let mut scored: Vec<(f32, String)> = stored
                 .into_iter()
+                .chain(shared_vectors)
                 .map(|e| (cosine(&qvec, &e.vector), e.path))
                 .collect();
             scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -325,16 +352,10 @@ pub async fn retrieve(
         if !seen.insert(path.clone()) {
             continue;
         }
-        if let Some(note) = db::get_note(&conn, &path)? {
-            related.push(NoteSummary {
-                path: note.path,
-                slug: note.slug,
-                title: note.title,
-                category: note.category,
-                tags: note.tags,
-                updated: note.updated,
-                snippet: None,
-            });
+        if let Some(item) = shared.iter().find(|s| s.note.path == path) {
+            related.push(NoteSummary::from(&item.note));
+        } else if let Some(note) = db::get_note(&conn, &path)? {
+            related.push(NoteSummary::from(&note));
         }
         if related.len() >= 5 {
             break;
