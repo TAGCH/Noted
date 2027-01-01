@@ -6,6 +6,8 @@ mod models;
 mod note_parse;
 mod ollama;
 mod organize;
+#[cfg(test)]
+mod qa_tests;
 mod render;
 mod seed;
 mod space;
