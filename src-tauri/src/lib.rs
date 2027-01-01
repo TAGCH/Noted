@@ -6,6 +6,7 @@ mod models;
 mod note_parse;
 mod ollama;
 mod organize;
+mod render;
 mod seed;
 mod space;
 mod trash;
@@ -48,13 +49,16 @@ async fn load_library(
         .map(|item| SharedSummary {
             note: NoteSummary::from(&item.note),
             owner_name: item.owner_name.clone(),
+            can_edit: item.grant.edit,
+            can_export: item.grant.export,
         })
         .collect();
+    library.shared_categories = space::shared_categories(&root, &me.id, &users);
     // โปรไฟล์ที่ถูกลบแล้วไม่นับเป็นผู้รับ
-    for ids in library.shares.values_mut() {
-        ids.retain(|id| users.iter().any(|u| &u.id == id));
+    for grants in library.shares.values_mut() {
+        grants.retain(|id, _| users.iter().any(|u| &u.id == id));
     }
-    library.shares.retain(|_, ids| !ids.is_empty());
+    library.shares.retain(|_, grants| !grants.is_empty());
     Ok(library)
 }
 
@@ -116,24 +120,21 @@ fn get_note(app: AppHandle, state: State<'_, auth::AuthState>, token: String, pa
     vault::read_note_file(&vault, &path)
 }
 
-/// แชร์โน้ตของตัวเองให้โปรไฟล์อื่นอ่าน
+/// แชร์โน้ตหรือทั้งหมวดของตัวเองให้โปรไฟล์อื่น พร้อมสิทธิ์ของแต่ละคน
 #[tauri::command]
-fn share_note(
+fn share_item(
     app: AppHandle,
     state: State<'_, auth::AuthState>,
     token: String,
     path: String,
-    user_ids: Vec<String>,
+    grants: space::Grants,
 ) -> Result<(), String> {
-    space::check_rel(&path)?;
     let space = auth::open_space(&app, &state, &token)?;
-    let ids = space
-        .users
-        .iter()
-        .filter(|u| u.id != space.me.id && user_ids.contains(&u.id))
-        .map(|u| u.id.clone())
+    let grants = grants
+        .into_iter()
+        .filter(|(id, _)| *id != space.me.id && space.users.iter().any(|u| &u.id == id))
         .collect();
-    space::set_share(&space.vault, &path, ids)
+    space::set_share(&space.vault, &path, grants)
 }
 
 #[tauri::command]
@@ -145,7 +146,8 @@ fn copy_shared_note(
 ) -> Result<Note, String> {
     let space = auth::open_space(&app, &state, &token)?;
     let (source, note) = space::open_shared(&space.root, &space.me.id, &space.users, &path)?;
-    space::copy_note(&source, &note, &space.vault)
+    source.require_export()?;
+    space::copy_note(&source.vault, &note, &space.vault)
 }
 
 #[tauri::command]
@@ -155,6 +157,11 @@ fn save_note(
     token: String,
     input: SaveNoteInput,
 ) -> Result<Note, String> {
+    let target = input.path.as_deref().unwrap_or(&input.category);
+    if is_shared(target) {
+        let space = auth::open_space(&app, &state, &token)?;
+        return space::save_shared(&space.root, &space.me.id, &space.users, input);
+    }
     let paths: Vec<&str> = input.path.iter().map(String::as_str).collect();
     let vault = own_vault(&app, &state, &token, &paths)?;
     vault::save_note(&vault, input)
@@ -439,6 +446,24 @@ async fn chat_case(
     }
 }
 
+/// คลังและโน้ตที่จะแนบรูปลงไป ถ้าเป็นโน้ตที่แชร์มาต้องมีสิทธิ์แก้ไข
+fn attach_target(
+    app: &AppHandle,
+    state: &auth::AuthState,
+    token: &str,
+    note_path: Option<String>,
+) -> Result<(PathBuf, Option<String>), String> {
+    let note_path = note_path.filter(|p| !p.is_empty());
+    if let Some(path) = note_path.as_deref().filter(|p| is_shared(p)) {
+        let space = auth::open_space(app, state, token)?;
+        let (opened, _) = space::open_shared(&space.root, &space.me.id, &space.users, path)?;
+        opened.require_edit()?;
+        return Ok((opened.vault, Some(opened.rel)));
+    }
+    let paths: Vec<&str> = note_path.iter().map(String::as_str).collect();
+    Ok((own_vault(app, state, token, &paths)?, note_path))
+}
+
 #[tauri::command]
 async fn pick_attach_image(
     app: AppHandle,
@@ -462,8 +487,7 @@ async fn pick_attach_image(
         return Ok(None);
     };
     let path = file.into_path().map_err(|e| e.to_string())?;
-    let paths: Vec<&str> = note_path.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
-    let vault = own_vault(&app, &state, &token, &paths)?;
+    let (vault, note_path) = attach_target(&app, &state, &token, note_path)?;
     Ok(Some(vault::attach_image_file(
         &vault,
         &category,
@@ -477,10 +501,10 @@ fn attach_image_bytes(
     app: AppHandle,
     state: State<'_, auth::AuthState>,
     token: String,
-    input: AttachImageBytes,
+    mut input: AttachImageBytes,
 ) -> Result<AttachedImage, String> {
-    let paths: Vec<&str> = input.note_path.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
-    let vault = own_vault(&app, &state, &token, &paths)?;
+    let (vault, note_path) = attach_target(&app, &state, &token, input.note_path.take())?;
+    input.note_path = note_path;
     vault::attach_image_payload(&vault, input)
 }
 
@@ -494,12 +518,15 @@ fn read_note_image(
 ) -> Result<String, String> {
     if is_shared(&note_path) {
         let space = auth::open_space(&app, &state, &token)?;
-        let (vault, note) = space::open_shared(&space.root, &space.me.id, &space.users, &note_path)?;
+        let (opened, note) = space::open_shared(&space.root, &space.me.id, &space.users, &note_path)?;
         // เปิดได้เฉพาะรูปที่อยู่ในโน้ตที่แชร์ ไม่ใช่รูปอื่นในคลังของเจ้าของ
-        if !export_note::image_srcs(&note.body).iter().any(|s| s.trim() == src.trim()) {
+        // คนที่แก้ไขได้ต้องเห็นรูปที่เพิ่งแนบก่อนบันทึกด้วย
+        let just_attached = opened.grant.edit
+            && src.trim().strip_prefix("images/").is_some_and(|name| !name.contains(['/', '\\']));
+        if !just_attached && !export_note::image_srcs(&note.body).iter().any(|s| s.trim() == src.trim()) {
             return Err("ไม่พบไฟล์รูป".into());
         }
-        return vault::read_note_image(&vault, &note.path, &src);
+        return vault::read_note_image(&opened.vault, &note.path, &src);
     }
     let vault = own_vault(&app, &state, &token, &[])?;
     space::check_rel(note_path.trim_end_matches("/.preview.md"))?;
@@ -644,15 +671,19 @@ async fn export_note(
         "md" | "markdown" => "md",
         "html" | "htm" => "html",
         "doc" | "word" => "doc",
-        _ => return Err("เลือกชนิดไฟล์เป็น .md .html หรือ .doc".into()),
+        "pdf" => "pdf",
+        "jpg" | "jpeg" => "jpg",
+        "png" => "png",
+        _ => return Err("เลือกชนิดไฟล์เป็น .pdf .jpg .png .md .html หรือ .doc".into()),
     };
     let mut note = input.to_note();
     let vault = if is_shared(&note.path) {
         let space = auth::open_space(&app, &state, &token)?;
         // ใช้เนื้อหาจากไฟล์จริงของเจ้าของ ไม่ใช่ที่หน้าจอส่งมา
-        let (vault, shared) = space::open_shared(&space.root, &space.me.id, &space.users, &note.path)?;
+        let (opened, shared) = space::open_shared(&space.root, &space.me.id, &space.users, &note.path)?;
+        opened.require_export()?;
         note = shared;
-        vault
+        opened.vault
     } else {
         own_vault(&app, &state, &token, &[&note.path])?
     };
@@ -669,10 +700,14 @@ async fn export_note(
         ("html", false) => "ส่งออก HTML",
         ("doc", true) => "Export Word",
         ("doc", false) => "ส่งออก Word",
+        ("pdf", true) => "Export PDF",
+        ("pdf", false) => "ส่งออก PDF",
+        ("jpg" | "png", true) => "Export image",
+        ("jpg" | "png", false) => "ส่งออกรูปภาพ",
         (_, true) => "Export Markdown",
         _ => "ส่งออก Markdown",
     };
-    let Some(path) = pick_save_path(app, dialog_title, &file_name, ext).await? else {
+    let Some(path) = pick_save_path(app.clone(), dialog_title, &file_name, ext).await? else {
         return Ok(export_note::ExportNoteResult {
             cancelled: true,
             message: String::new(),
@@ -685,6 +720,14 @@ async fn export_note(
             text.into_bytes()
         }
         "html" => export_note::to_html(&vault, &note, false).into_bytes(),
+        "pdf" | "jpg" | "png" => {
+            let format = match ext {
+                "pdf" => render::RenderFormat::Pdf,
+                "jpg" => render::RenderFormat::Jpeg,
+                _ => render::RenderFormat::Png,
+            };
+            render::render(app, export_note::to_html(&vault, &note, false), format).await?
+        }
         _ => export_note::to_html(&vault, &note, true).into_bytes(),
     };
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
@@ -944,7 +987,7 @@ pub fn run() {
             ollama_status,
             pick_vault,
             get_note,
-            share_note,
+            share_item,
             copy_shared_note,
             save_note,
             delete_note,

@@ -27,3 +27,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 argon2 = "0.5"
 rand = "0.8"
 icu_segmenter = "2"
+
+[target.'cfg(windows)'.dependencies]
+# รุ่นต้องตรงกับที่ tauri ใช้
+webview2-com = "0.38"

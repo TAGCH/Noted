@@ -2,6 +2,8 @@ import { DragEvent, MouseEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CatNode } from "./categoryTree";
 import { useI18n } from "./i18n";
+import { inheritedGrants, sharedCount } from "./shares";
+import type { Shares } from "./types";
 import { beginDrag, endDrag, isInvalidCategoryDrop, readDrag } from "./dnd";
 
 export const CAT_COLOR_PRESETS = [
@@ -31,6 +33,7 @@ export function FolderTree({
   selected,
   expanded,
   starred,
+  shares,
   colors,
   onSelect,
   onToggle,
@@ -44,6 +47,7 @@ export function FolderTree({
   selected: string;
   expanded: Record<string, boolean>;
   starred: Set<string>;
+  shares: Shares;
   colors: Record<string, string>;
   onSelect: (path: string) => void;
   onToggle: (path: string, open: boolean) => void;
@@ -62,6 +66,7 @@ export function FolderTree({
           selected={selected}
           expanded={expanded}
           starred={starred}
+          shares={shares}
           colors={colors}
           depth={depth}
           onSelect={onSelect}
@@ -81,6 +86,7 @@ function FolderRow({
   selected,
   expanded,
   starred,
+  shares,
   colors,
   depth,
   onSelect,
@@ -94,6 +100,7 @@ function FolderRow({
   selected: string;
   expanded: Record<string, boolean>;
   starred: Set<string>;
+  shares: Shares;
   colors: Record<string, string>;
   depth: number;
   onSelect: (path: string) => void;
@@ -106,6 +113,8 @@ function FolderRow({
   const open = expanded[node.path] ?? depth < 1;
   const hasKids = node.children.length > 0;
   const isStarred = starred.has(node.path);
+  const people = sharedCount(node.path, shares);
+  const sharedHere = Boolean(shares[node.path]);
   const color = colorForCategory(node.path, colors);
   const [dropOver, setDropOver] = useState(false);
   const { t } = useI18n();
@@ -197,6 +206,19 @@ function FolderRow({
         >
           <FolderIcon />
           <span className="cat-name">{node.name}</span>
+          {people > 0 && (
+            <SharedIcon
+              className={sharedHere ? "" : "inherited"}
+              label={
+                sharedHere
+                  ? t("share.count", { count: people })
+                  : t("share.countFrom", {
+                      count: people,
+                      from: [...new Set([...inheritedGrants(node.path, shares).values()].map((i) => i.from))].join(", "),
+                    })
+              }
+            />
+          )}
           {isStarred && (
             <span className="cat-star" role="img" aria-label={t("starred")}>
               ★
@@ -222,6 +244,7 @@ function FolderRow({
           selected={selected}
           expanded={expanded}
           starred={starred}
+          shares={shares}
           colors={colors}
           onSelect={onSelect}
           onToggle={onToggle}
@@ -233,6 +256,19 @@ function FolderRow({
         />
       )}
     </div>
+  );
+}
+
+/** รูปคนสองคน บอกว่ากำลังแชร์อยู่ */
+export function SharedIcon({ label, className = "" }: { label: string; className?: string }) {
+  return (
+    <span className={`shared-icon ${className}`} role="img" aria-label={label} title={label}>
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <circle cx="6" cy="5" r="2.6" />
+        <path d="M1 13c0-2.8 2.2-4.4 5-4.4s5 1.6 5 4.4Z" />
+        <path d="M10 2.6a2.5 2.5 0 0 1 0 4.8 4 4 0 0 0 0-4.8ZM11.3 8.8c2.2.3 3.7 1.8 3.7 4.2h-2.6c0-1.7-.4-3.1-1.1-4.2Z" />
+      </svg>
+    </span>
   );
 }
 

@@ -1,15 +1,17 @@
 import { ClipboardEvent, MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { useAuth } from "./authContext";
-import type { LibraryState, Note, NoteExportFormat, NoteSummary, OllamaStatus, SearchHit, TrashItem } from "./types";
+import type { LibraryState, Note, NoteExportFormat, NoteSummary, OllamaStatus, SearchHit, SharedCategory, TrashItem } from "./types";
 import { buildCategoryTree, inCategory, type CatNode } from "./categoryTree";
 import { ContextMenu, type ContextItem } from "./ContextMenu";
-import { CategoryColorPicker, FolderTree, MoreIcon } from "./FolderTree";
+import { CategoryColorPicker, FolderTree, MoreIcon, SharedIcon } from "./FolderTree";
 import { ChatPage } from "./ChatPage";
 import { beginDrag, endDrag, readDrag } from "./dnd";
-import { ShareDialog } from "./ShareDialog";
+import { ShareDialog, type ShareTarget } from "./ShareDialog";
+import { sharedCount } from "./shares";
 import { ReaderPane, emptyPane, isPaneDirty, isSharedPath, paneFromNote, type PaneState } from "./ReaderPane";
 import { ModelsPage } from "./ModelsPage";
+import { GuideDialog } from "./GuideDialog";
 import { OllamaGuidePage } from "./OllamaGuidePage";
 import { SettingsPage } from "./SettingsPage";
 import { Brand } from "./Brand";
@@ -109,8 +111,9 @@ export default function App() {
   const [showTrash, setShowTrash] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [rootDropOver, setRootDropOver] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [exportNote, setExportNote] = useState<Note | null>(null);
-  const [shareNote, setShareNote] = useState<{ path: string; title: string } | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [prompt, setPrompt] = useState<{
     title: string;
     label: string;
@@ -234,7 +237,7 @@ export default function App() {
         }
         return next;
       });
-      if (state && !state.categories.find((c) => c.name === saved.category)) {
+      if (state && !isSharedPath(saved.path) && !state.categories.find((c) => c.name === saved.category)) {
         await refresh();
       }
     } catch (e) {
@@ -347,8 +350,10 @@ export default function App() {
   const starredNotes = useMemo(() => new Set(lib?.starred_notes ?? []), [lib]);
   const starredCats = useMemo(() => new Set(lib?.starred_categories ?? []), [lib]);
   const categoryColors = lib?.category_colors ?? {};
-  const inFolder = category !== "all" && category !== SHARED_VIEW;
-  const owners = useMemo(() => new Map((lib?.shared_notes ?? []).map((n) => [n.path, n.owner_name])), [lib]);
+  const inShared = isSharedPath(category);
+  const sharedCategory = lib?.shared_categories.find((c) => c.path === category);
+  const inFolder = category !== "all" && !inShared;
+  const sharedNotes = useMemo(() => new Map((lib?.shared_notes ?? []).map((n) => [n.path, n])), [lib]);
 
   function setCategoryColor(path: string, color: string | null) {
     api.setCategoryColor(path, color).then(() => refresh()).catch((e) => setError(String(e)));
@@ -369,8 +374,8 @@ export default function App() {
       return sortNotes(mapped, starredNotes, lang);
     }
     const list =
-      category === SHARED_VIEW
-        ? lib.shared_notes
+      isSharedPath(category)
+        ? lib.shared_notes.filter((n) => category === SHARED_VIEW || n.path.startsWith(`${category}/`))
         : category === "all"
           ? lib.notes
           : lib.notes.filter((n) => inCategory(n.category, category));
@@ -378,7 +383,7 @@ export default function App() {
   }, [lib, category, hits, starredNotes, lang]);
 
   useEffect(() => {
-    if (category === "all" || category === SHARED_VIEW) return;
+    if (category === "all" || isSharedPath(category)) return;
     setExpanded((prev) => {
       const next = { ...prev };
       let acc = "";
@@ -495,7 +500,7 @@ export default function App() {
           let changed = false;
           for (const id of [0, 1] as const) {
             const cat = prev[id].note?.category;
-            if (cat && inCategory(cat, target)) {
+            if (cat && !isSharedPath(prev[id].path) && inCategory(cat, target)) {
               next[id] = emptyPane();
               changed = true;
             }
@@ -691,7 +696,8 @@ export default function App() {
   }
 
   function beginNewPost(cat?: string) {
-    const chosen = cat ?? (inFolder ? category : lib?.categories[0]?.name ?? "general");
+    const here = inFolder || sharedCategory?.can_edit;
+    const chosen = cat ?? (here ? category : lib?.categories[0]?.name ?? "general");
     void requestLeave([activePane], () => setNewPostCategory(chosen));
   }
 
@@ -815,6 +821,11 @@ export default function App() {
           api.toggleStarCategory(node.path).then(() => refresh()).catch((e) => setError(String(e)));
         },
       },
+      {
+        kind: "item",
+        label: t("share.menu"),
+        onSelect: () => setShareTarget({ kind: "category", path: node.path, title: node.path }),
+      },
     ];
     if (node.children.length > 0) {
       items.push({
@@ -864,6 +875,7 @@ export default function App() {
 
   function openNoteMenu(event: ReactMouseEvent, note: NoteSummary, fromPane?: 0 | 1) {
     const shared = isSharedPath(note.path);
+    const access = sharedNotes.get(note.path);
     const items: ContextItem[] = [
       { kind: "label", label: note.title },
       {
@@ -880,12 +892,20 @@ export default function App() {
       });
     }
     if (shared) {
-      items.push(
-        { kind: "sep" },
-        { kind: "item", label: t("share.copy"), onSelect: () => void copyShared(note.path) },
-        { kind: "item", label: t("copyTitle"), onSelect: () => void copyText(note.title) },
-        { kind: "item", label: t("exportMenu"), onSelect: () => askExport(note.path, fromPane) },
-      );
+      if (access?.can_edit) {
+        items.push({
+          kind: "item",
+          label: t("edit"),
+          onSelect: () => editNote(note.path, fromPane).catch((e) => setError(String(e))),
+        });
+      }
+      items.push({ kind: "sep" }, { kind: "item", label: t("copyTitle"), onSelect: () => void copyText(note.title) });
+      if (access?.can_export) {
+        items.push(
+          { kind: "item", label: t("share.copy"), onSelect: () => void copyShared(note.path) },
+          { kind: "item", label: t("exportMenu"), onSelect: () => askExport(note.path, fromPane) },
+        );
+      }
       openMenu(event, items);
       return;
     }
@@ -906,7 +926,7 @@ export default function App() {
       {
         kind: "item",
         label: t("share.menu"),
-        onSelect: () => setShareNote({ path: note.path, title: note.title }),
+        onSelect: () => setShareTarget({ kind: "note", path: note.path, title: note.title }),
       },
       { kind: "sep" },
       { kind: "item", label: t("copyTitle"), onSelect: () => void copyText(note.title) },
@@ -1047,6 +1067,16 @@ export default function App() {
           </div>
         )}
         <div className="topbar-end">
+          <button
+            type="button"
+            className="help-btn"
+            title={t("guide.open")}
+            aria-label={t("guide.open")}
+            aria-haspopup="dialog"
+            onClick={() => setGuideOpen(true)}
+          >
+            ?
+          </button>
           <LanguageSwitch />
           {user && (
           <div className="user-menu">
@@ -1167,7 +1197,7 @@ export default function App() {
         >
           <span>{t("all")}</span> <small>{lib.notes.length}</small>
         </button>
-        {(lib.shared_notes.length > 0 || category === SHARED_VIEW) && (
+        {(lib.shared_notes.length > 0 || lib.shared_categories.length > 0 || inShared) && (
           <button
             className={`cat ${category === SHARED_VIEW && !hits ? "active" : ""}`}
             onClick={() => {
@@ -1179,11 +1209,30 @@ export default function App() {
             <span>{t("share.withMe")}</span> <small>{lib.shared_notes.length}</small>
           </button>
         )}
+        {lib.shared_categories.map((c) => (
+          <button
+            key={c.path}
+            className={`cat shared-cat ${category === c.path && !hits ? "active" : ""}`}
+            title={`${c.name} · ${t("share.from", { name: c.owner_name })} · ${t(c.can_edit ? "share.edit" : "share.view")}`}
+            onClick={() => {
+              setCategory(c.path);
+              setSearch("");
+              setHits(null);
+            }}
+          >
+            <SharedIcon label={t("share.from", { name: c.owner_name })} />
+            <span className="cat-name">
+              {lastSeg(c.name)} <small>{t("share.from", { name: c.owner_name })}</small>
+            </span>
+            <small>{lib.shared_notes.filter((n) => n.path.startsWith(`${c.path}/`)).length}</small>
+          </button>
+        ))}
         <FolderTree
           nodes={folderTree}
           selected={hits ? "" : category}
           expanded={expanded}
           starred={starredCats}
+          shares={lib.shares}
           colors={categoryColors}
           onSelect={(path) => {
             setCategory(path);
@@ -1284,16 +1333,16 @@ export default function App() {
         }}
       >
         <div className="col-head">
-          <h2 title={hits || !inFolder ? undefined : category}>
+          <h2 title={hits || !inFolder ? sharedCategory?.name : category}>
             {hits
               ? t("searchResults", { count: hits.length })
               : category === "all"
                 ? t("allNotes")
-                : category === SHARED_VIEW
-                  ? t("share.withMe")
+                : inShared
+                  ? sharedCategory?.name.split("/").join(" › ") ?? t("share.withMe")
                 : category.split("/").join(" › ")}
           </h2>
-          {!hits && category !== SHARED_VIEW && (
+          {!hits && (!inShared || sharedCategory?.can_edit) && (
             <button type="button" className="head-new" onClick={() => beginNewPost()}>
               + {t("side.post")}
             </button>
@@ -1332,8 +1381,9 @@ export default function App() {
               </strong>
               <div className="meta">
                 {n.category}
-                {owners.has(n.path) && ` · ${t("share.from", { name: owners.get(n.path) ?? "" })}`}
-                {lib.shares[n.path]?.length > 0 && ` · ${t("share.count", { count: lib.shares[n.path].length })}`}
+                {sharedNotes.has(n.path) &&
+                  ` · ${t("share.from", { name: sharedNotes.get(n.path)?.owner_name ?? "" })} · ${t(sharedNotes.get(n.path)?.can_edit ? "share.edit" : "share.view")}`}
+                {sharedCount(n.path, lib.shares) > 0 && ` · ${t("share.count", { count: sharedCount(n.path, lib.shares) })}`}
               </div>
               {n.tags.length > 0 && (
                 <div className="tags compact">
@@ -1440,7 +1490,7 @@ export default function App() {
           }}
           onShare={() => {
             const note = panes[0].note;
-            if (note) setShareNote({ path: note.path, title: note.title });
+            if (note) setShareTarget({ kind: "note", path: note.path, title: note.title });
           }}
           onCopy={() => {
             if (panes[0].path) void copyShared(panes[0].path);
@@ -1510,7 +1560,7 @@ export default function App() {
               }}
               onShare={() => {
                 const note = panes[1].note;
-                if (note) setShareNote({ path: note.path, title: note.title });
+                if (note) setShareTarget({ kind: "note", path: note.path, title: note.title });
               }}
               onCopy={() => {
                 if (panes[1].path) void copyShared(panes[1].path);
@@ -1544,6 +1594,7 @@ export default function App() {
         <NewPostDialog
           categories={lib.categories.map((c) => c.name)}
           defaultCategory={newPostCategory}
+          sharedCategory={lib.shared_categories.find((c) => c.path === newPostCategory)}
           onClose={() => setNewPostCategory(null)}
           onCreate={async (title, cat) => {
             const saved = await api.saveNote({
@@ -1556,7 +1607,7 @@ export default function App() {
             await refresh();
             setSearch("");
             setHits(null);
-            setCategory(saved.category);
+            setCategory(isSharedPath(saved.path) ? cat : saved.category);
             setPanes((prev) => {
               const next: [PaneState, PaneState] = [prev[0], prev[1]];
               next[activePane] = { ...paneFromNote(saved), editing: true };
@@ -1583,16 +1634,16 @@ export default function App() {
           }}
         />
       )}
-      {shareNote && user && (
+      {shareTarget && user && (
         <ShareDialog
-          title={shareNote.title}
-          path={shareNote.path}
+          target={shareTarget}
           meId={user.id}
-          sharedWith={lib.shares[shareNote.path] ?? []}
-          onClose={() => setShareNote(null)}
+          shares={lib.shares}
+          onClose={() => setShareTarget(null)}
           onSaved={() => refresh()}
         />
       )}
+      {guideOpen && <GuideDialog onClose={() => setGuideOpen(false)} />}
       {exportNote && (
         <ExportDialog
           note={exportNote}
@@ -1856,12 +1907,15 @@ function ExportDialog({
   onClose: () => void;
   onExport: (format: NoteExportFormat) => Promise<{ cancelled: boolean; message: string }>;
 }) {
-  const [format, setFormat] = useState<NoteExportFormat>("md");
+  const [format, setFormat] = useState<NoteExportFormat>("pdf");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { t } = useI18n();
   const formats: { id: NoteExportFormat; label: string; hint: string }[] = [
+    { id: "pdf", label: t("export.pdf"), hint: t("export.pdfHint") },
+    { id: "jpg", label: t("export.jpg"), hint: t("export.jpgHint") },
+    { id: "png", label: t("export.png"), hint: t("export.pngHint") },
     { id: "md", label: t("export.md"), hint: t("export.mdHint") },
     { id: "html", label: t("export.html"), hint: t("export.htmlHint") },
     { id: "doc", label: t("export.doc"), hint: t("export.docHint") },
@@ -1996,11 +2050,14 @@ function PromptDialog({
 function NewPostDialog({
   categories,
   defaultCategory,
+  sharedCategory,
   onClose,
   onCreate,
 }: {
   categories: string[];
   defaultCategory: string;
+  /** สร้างในหมวดที่คนอื่นแชร์มา เปลี่ยนหมวดไม่ได้ */
+  sharedCategory?: SharedCategory;
   onClose: () => void;
   onCreate: (title: string, category: string) => Promise<void>;
 }) {
@@ -2028,7 +2085,11 @@ function NewPostDialog({
         </label>
         <label className="field">
           {t("categoryField")}
-          <input list="new-cats" value={cat} onChange={(e) => setCat(e.target.value)} />
+          {sharedCategory ? (
+            <input value={`${sharedCategory.name} (${t("share.from", { name: sharedCategory.owner_name })})`} disabled />
+          ) : (
+            <input list="new-cats" value={cat} onChange={(e) => setCat(e.target.value)} />
+          )}
           <datalist id="new-cats">
             {categories.map((c) => (
               <option key={c} value={c} />

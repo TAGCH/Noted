@@ -308,7 +308,11 @@ pub fn delete_note(vault: &Path, rel: &str) -> Result<(), String> {
 
 pub fn create_category(vault: &Path, name: &str) -> Result<String, String> {
     let name = sanitize_category(name);
-    fs::create_dir_all(category_dir(vault, &name)).map_err(|e| e.to_string())?;
+    let dir = category_dir(vault, &name);
+    if !dir.exists() {
+        crate::space::drop_shares(vault, &name)?;
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     Ok(name)
 }
 
@@ -336,6 +340,7 @@ pub fn state_payload(vault: PathBuf) -> Result<LibraryState, String> {
         starred_categories: crate::organize::load_stars(&vault).categories,
         category_colors: crate::organize::load_category_colors(&vault),
         shared_notes: Vec::new(),
+        shared_categories: Vec::new(),
         shares: crate::space::load_shares(&vault),
     })
 }
@@ -447,6 +452,12 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// โน้ตที่คนอื่นแก้ได้อาจอ้างไฟล์ใดก็ได้ในคลัง จึงเปิดให้เฉพาะไฟล์รูป ไม่ใช่โน้ตอื่น
+pub fn is_image_file(path: &Path) -> bool {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "ico")
+}
+
 pub fn read_note_image(vault: &Path, note_path: &str, src: &str) -> Result<String, String> {
     let src = src.trim();
     if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:") {
@@ -474,6 +485,9 @@ pub fn read_note_image(vault: &Path, note_path: &str, src: &str) -> Result<Strin
     }
     if crate::space::in_profiles(&vault_c, &file_c) {
         return Err("พาธรูปอยู่นอกคลัง".into());
+    }
+    if !is_image_file(&file_c) {
+        return Err("ไม่พบไฟล์รูป".into());
     }
     let bytes = fs::read(&file_c).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_IMAGE_BYTES * 2 {
