@@ -51,8 +51,10 @@ pub struct LibraryState {
     pub category_colors: BTreeMap<String, String>,
     /// โน้ตที่โปรไฟล์อื่นแชร์มาให้
     pub shared_notes: Vec<SharedSummary>,
-    /// โน้ตของฉันที่แชร์อยู่ -> รหัสบัญชีที่อ่านได้
-    pub shares: BTreeMap<String, Vec<String>>,
+    /// หมวดที่โปรไฟล์อื่นแชร์มาให้ทั้งหมวด
+    pub shared_categories: Vec<SharedCategory>,
+    /// โน้ตและหมวดของฉันที่แชร์อยู่ -> ผู้รับกับสิทธิ์
+    pub shares: crate::space::Shares,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +62,18 @@ pub struct SharedSummary {
     #[serde(flatten)]
     pub note: NoteSummary,
     pub owner_name: String,
+    pub can_edit: bool,
+    pub can_export: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedCategory {
+    /// shared://<เจ้าของ>/<หมวด>
+    pub path: String,
+    pub name: String,
+    pub owner_name: String,
+    pub can_edit: bool,
+    pub can_export: bool,
 }
 
 impl From<&Note> for NoteSummary {

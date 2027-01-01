@@ -1,0 +1,2 @@
+# ฝังเข้าแอปด้วย include_str! จึงต้องเป็น LF เสมอ
+src/guide/*.md text eol=lf

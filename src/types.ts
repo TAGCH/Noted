@@ -68,9 +68,21 @@ export type LibraryState = {
   starred_notes: string[];
   starred_categories: string[];
   category_colors: Record<string, string>;
-  shared_notes: (NoteSummary & { owner_name: string })[];
-  shares: Record<string, string[]>;
+  shared_notes: SharedNote[];
+  shared_categories: SharedCategory[];
+  shares: Shares;
 };
+
+/** มีชื่ออยู่ในรายการแปลว่าอ่านได้ ที่เหลือคือสิทธิ์เพิ่ม */
+export type Grant = { edit: boolean; export: boolean };
+
+/** โน้ตหรือหมวดของฉัน -> รหัสบัญชี -> สิทธิ์ */
+export type Shares = Record<string, Record<string, Grant>>;
+
+type SharedAccess = { owner_name: string; can_edit: boolean; can_export: boolean };
+export type SharedNote = NoteSummary & SharedAccess;
+/** path เป็นแบบ shared://<เจ้าของ>/<หมวด> */
+export type SharedCategory = { path: string; name: string } & SharedAccess;
 
 export type SearchHit = {
   path: string;
@@ -160,7 +172,7 @@ export type ExportNoteResult = {
   message: string;
 };
 
-export type NoteExportFormat = "md" | "html" | "doc";
+export type NoteExportFormat = "pdf" | "jpg" | "png" | "md" | "html" | "doc";
 
 export type TransferResult = {
   cancelled: boolean;

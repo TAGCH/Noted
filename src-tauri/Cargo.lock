@@ -2356,6 +2356,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "walkdir",
+ "webview2-com",
  "zip",
 ]
 

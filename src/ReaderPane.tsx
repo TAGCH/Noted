@@ -5,6 +5,7 @@ import { OcrDialog } from "./OcrDialog";
 import type { LibraryState, Note } from "./types";
 import { markdownComponents } from "./VaultImg";
 import { localizeBackend, useI18n } from "./i18n";
+import { sharedCount } from "./shares";
 
 export type PaneState = {
   path: string | null;
@@ -133,7 +134,11 @@ export function ReaderPane({
   const { t } = useI18n();
   const [ocrOpen, setOcrOpen] = useState(false);
   const shared = isSharedPath(note?.path);
-  const owner = lib.shared_notes.find((n) => n.path === note?.path)?.owner_name;
+  const access = lib.shared_notes.find((n) => n.path === note?.path);
+  const owner = access?.owner_name;
+  const canEdit = !shared || Boolean(access?.can_edit);
+  const canExport = !shared || Boolean(access?.can_export);
+  const people = note && !shared ? sharedCount(note.path, lib.shares) : 0;
 
   function insertText(snippet: string) {
     if (!draft) return;
@@ -200,10 +205,12 @@ export function ReaderPane({
                 {t("backChat")}
               </button>
             )}
-            {shared && (
-              <button onClick={onCopy}>{t("share.copy")}</button>
+            {shared && canExport && (
+              <button className="secondary" onClick={onCopy}>
+                {t("share.copy")}
+              </button>
             )}
-            {!shared && (
+            {canEdit && (
               <>
                 <button
                   className="secondary"
@@ -220,6 +227,10 @@ export function ReaderPane({
                     {t("ocr")}
                   </button>
                 )}
+              </>
+            )}
+            {!shared && (
+              <>
                 <button className="secondary" onClick={onRename}>
                   {t("rename")}
                 </button>
@@ -234,9 +245,11 @@ export function ReaderPane({
                 </button>
               </>
             )}
-            <button className="secondary" onClick={onExport}>
-              {t("export")}
-            </button>
+            {canExport && (
+              <button className="secondary" onClick={onExport}>
+                {t("export")}
+              </button>
+            )}
             {!shared && (
               <button className="danger" onClick={onDelete}>
                 {t("delete")}
@@ -246,9 +259,8 @@ export function ReaderPane({
           <h1 style={{ marginTop: 0 }}>{note.title}</h1>
           <div className="meta">
             {t("updated", { category: note.category, date: note.updated || "—" })}
-            {shared && ` · ${t("share.from", { name: owner ?? "" })} · ${t("share.readOnly")}`}
-            {!shared && lib.shares[note.path]?.length > 0 &&
-              ` · ${t("share.count", { count: lib.shares[note.path].length })}`}
+            {shared && ` · ${t("share.from", { name: owner ?? "" })} · ${t(canEdit ? "share.edit" : "share.view")}`}
+            {people > 0 && ` · ${t("share.count", { count: people })}`}
           </div>
           <div className="tags">
             {note.tags.map((t) => (
@@ -298,9 +310,11 @@ export function ReaderPane({
             <button className="secondary" onClick={onAttach}>
               {t("attach")}
             </button>
-            <button className="secondary" onClick={onExport}>
-              {t("export")}
-            </button>
+            {canExport && (
+              <button className="secondary" onClick={onExport}>
+                {t("export")}
+              </button>
+            )}
             {allowOcr && (
               <button className="secondary" onClick={() => setOcrOpen(true)}>
                 {t("ocr")}
@@ -318,6 +332,7 @@ export function ReaderPane({
                 <input
                   list={`cats-${paneId}`}
                   value={draft.category}
+                  disabled={shared}
                   onChange={(e) => onDraft({ ...draft, category: e.target.value })}
                 />
               </label>

@@ -5,11 +5,11 @@
 
 use crate::auth::StoredUser;
 use crate::db::{self, StoredEmbedding};
-use crate::models::Note;
+use crate::models::{Note, SaveNoteInput, SharedCategory};
 use crate::note_parse::abs_note_path;
 use crate::{export_note, note_parse, vault};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -125,14 +125,70 @@ pub fn in_profiles(vault_c: &Path, file_c: &Path) -> bool {
 
 // ---- การแชร์ ----
 
-/// เส้นทางโน้ต -> รหัสบัญชีที่อ่านได้
-pub type Shares = BTreeMap<String, Vec<String>>;
+/// สิทธิ์ของผู้รับหนึ่งคน มีชื่ออยู่ในรายการแปลว่าอ่านได้เสมอ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    /// แก้เนื้อหา แนบรูป และถ้าเป็นหมวดเพิ่มโน้ตใหม่ได้ (ลบ ย้าย และแชร์ต่อเป็นของเจ้าของเท่านั้น)
+    #[serde(default)]
+    pub edit: bool,
+    /// ส่งออกเป็นไฟล์และบันทึกสำเนาได้
+    #[serde(default)]
+    pub export: bool,
+}
+
+/// รหัสบัญชี -> สิทธิ์
+pub type Grants = BTreeMap<String, Grant>;
+/// เส้นทางโน้ตหรือชื่อหมวด -> ผู้รับ สิทธิ์ของหมวดมีผลกับทุกอย่างข้างใน
+pub type Shares = BTreeMap<String, Grants>;
+
+/// รุ่นก่อนเก็บเป็นรายชื่อเฉยๆ ซึ่งอ่าน ส่งออก และทำสำเนาได้
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredGrants {
+    Current(Grants),
+    Legacy(Vec<String>),
+}
 
 pub fn load_shares(vault: &Path) -> Shares {
-    fs::read_to_string(vault.join(SHARES_FILE))
+    let stored: BTreeMap<String, StoredGrants> = fs::read_to_string(vault.join(SHARES_FILE))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    stored
+        .into_iter()
+        .map(|(path, grants)| {
+            let grants = match grants {
+                StoredGrants::Current(grants) => grants,
+                StoredGrants::Legacy(ids) => {
+                    ids.into_iter().map(|id| (id, Grant { edit: false, export: true })).collect()
+                }
+            };
+            (path, grants)
+        })
+        .collect()
+}
+
+/// สิทธิ์รวมของคนนี้ต่อโน้ตหรือหมวด จากที่แชร์ตรงๆ และจากหมวดที่อยู่เหนือขึ้นไป
+fn grant_for(shares: &Shares, me: &str, rel: &str) -> Option<Grant> {
+    shares
+        .iter()
+        .filter(|(base, _)| under(rel, base))
+        .filter_map(|(_, grants)| grants.get(me).copied())
+        .reduce(|a, b| Grant { edit: a.edit || b.edit, export: a.export || b.export })
+}
+
+/// เส้นทางที่แชร์ได้ เข้มกว่า check_rel เพราะ Windows ตัดจุดและช่องว่างท้ายชื่อทิ้ง
+/// ชื่อที่เขียนต่างกันจึงอาจชี้ไฟล์เดียวกัน
+fn check_shared_rel(rel: &str) -> Result<(), String> {
+    check_rel(rel)?;
+    let odd = rel.contains('\\')
+        || rel.split('/').any(|part| {
+            part.is_empty() || part.ends_with(['.', ' ']) || part.starts_with('.') || part.eq_ignore_ascii_case("images")
+        });
+    if odd {
+        return Err("ไม่พบโน้ตนี้".into());
+    }
+    Ok(())
 }
 
 fn save_shares(vault: &Path, shares: &Shares) -> Result<(), String> {
@@ -153,16 +209,17 @@ fn under(path: &str, base: &str) -> bool {
     path == base || path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// แชร์โน้ตให้รายชื่อนี้ (รายชื่อว่าง = เลิกแชร์)
-pub fn set_share(vault: &Path, path: &str, ids: Vec<String>) -> Result<(), String> {
-    if !abs_note_path(vault, path).is_file() {
-        return Err("ไม่พบโน้ตนี้".into());
+/// แชร์โน้ตหรือทั้งหมวดให้รายชื่อนี้ (รายชื่อว่าง = เลิกแชร์)
+pub fn set_share(vault: &Path, path: &str, grants: Grants) -> Result<(), String> {
+    check_shared_rel(path)?;
+    if !abs_note_path(vault, path).exists() {
+        return Err("ไม่พบโน้ตหรือหมวดที่จะแชร์".into());
     }
     update_shares(vault, |mut shares| {
-        if ids.is_empty() {
+        if grants.is_empty() {
             shares.remove(path);
         } else {
-            shares.insert(path.to_string(), ids);
+            shares.insert(path.to_string(), grants);
         }
         shares
     })
@@ -185,65 +242,169 @@ pub fn remap_shares(vault: &Path, from: &str, to: &str) -> Result<(), String> {
         shares
             .into_iter()
             .filter(|(path, _)| under(path, from) || !under(path, to))
-            .map(|(path, ids)| {
+            .map(|(path, grants)| {
                 if under(&path, from) {
-                    (format!("{to}{}", &path[from.len()..]), ids)
+                    (format!("{to}{}", &path[from.len()..]), grants)
                 } else {
-                    (path, ids)
+                    (path, grants)
                 }
             })
             .collect()
     })
 }
 
-/// ทิ้งการแชร์ของไฟล์ที่ไม่อยู่แล้ว กันโน้ตใหม่ชื่อเดิมถูกแชร์โดยไม่ตั้งใจ
+/// ทิ้งการแชร์ของไฟล์หรือหมวดที่ไม่อยู่แล้ว กันของใหม่ชื่อเดิมถูกแชร์โดยไม่ตั้งใจ
 pub fn prune_shares(vault: &Path) -> Result<(), String> {
     update_shares(vault, |mut shares| {
-        shares.retain(|path, _| abs_note_path(vault, path).is_file());
+        shares.retain(|path, _| abs_note_path(vault, path).exists());
         shares
     })
 }
 
 pub struct SharedNote {
     pub owner_name: String,
+    pub grant: Grant,
     /// `note.path` เป็นแบบ shared://<เจ้าของ>/<เส้นทาง>
     pub note: Note,
+}
+
+pub fn shared_path(owner: &str, rel: &str) -> String {
+    format!("{SHARED_PREFIX}{owner}/{rel}")
 }
 
 pub fn shared_with(root: &Path, me: &str, users: &[StoredUser]) -> Vec<SharedNote> {
     let mut out = Vec::new();
     for owner in users.iter().filter(|u| u.id != me) {
         let Some(dir) = locate(root, &owner.id) else { continue };
-        for (path, ids) in load_shares(&dir) {
-            if !ids.iter().any(|id| id == me) || check_rel(&path).is_err() {
+        let shares = load_shares(&dir);
+        let mut rels = BTreeSet::new();
+        for (base, grants) in &shares {
+            if !grants.contains_key(me) || check_shared_rel(base).is_err() {
                 continue;
             }
-            let Ok(mut note) = vault::read_note_file(&dir, &path) else { continue };
-            note.path = format!("{SHARED_PREFIX}{}/{path}", owner.id);
-            out.push(SharedNote { owner_name: owner.display_name.clone(), note });
+            let abs = abs_note_path(&dir, base);
+            if abs.is_dir() {
+                rels.extend(vault::note_files(&abs).map(|file| note_parse::relative_md_path(&file, &dir)));
+            } else {
+                rels.insert(base.clone());
+            }
+        }
+        for rel in rels {
+            if check_shared_rel(&rel).is_err() {
+                continue;
+            }
+            let Some(grant) = grant_for(&shares, me, &rel) else { continue };
+            let Ok(mut note) = vault::read_note_file(&dir, &rel) else { continue };
+            note.path = shared_path(&owner.id, &rel);
+            out.push(SharedNote { owner_name: owner.display_name.clone(), grant, note });
         }
     }
     out
 }
 
-/// เปิดโน้ตที่ถูกแชร์ คืนคลังของเจ้าของกับโน้ตที่ใช้เส้นทางจริง ถ้าไม่มีสิทธิ์จะตอบเหมือนไม่มีโน้ต
-pub fn open_shared(root: &Path, me: &str, users: &[StoredUser], path: &str) -> Result<(PathBuf, Note), String> {
+/// หมวดที่ถูกแชร์มาทั้งหมวด รวมหมวดที่ยังไม่มีโน้ต
+pub fn shared_categories(root: &Path, me: &str, users: &[StoredUser]) -> Vec<SharedCategory> {
+    let mut out = Vec::new();
+    for owner in users.iter().filter(|u| u.id != me) {
+        let Some(dir) = locate(root, &owner.id) else { continue };
+        let shares = load_shares(&dir);
+        for (base, grants) in &shares {
+            if !grants.contains_key(me) || check_shared_rel(base).is_err() || !abs_note_path(&dir, base).is_dir() {
+                continue;
+            }
+            let Some(grant) = grant_for(&shares, me, base) else { continue };
+            out.push(SharedCategory {
+                path: shared_path(&owner.id, base),
+                name: base.clone(),
+                owner_name: owner.display_name.clone(),
+                can_edit: grant.edit,
+                can_export: grant.export,
+            });
+        }
+    }
+    out
+}
+
+/// ของที่ถูกแชร์หลังตรวจสิทธิ์แล้ว
+pub struct Opened {
+    /// คลังของเจ้าของ
+    pub vault: PathBuf,
+    pub owner: String,
+    pub rel: String,
+    pub grant: Grant,
+}
+
+impl Opened {
+    pub fn require_edit(&self) -> Result<(), String> {
+        self.grant.edit.then_some(()).ok_or_else(|| "เจ้าของให้สิทธิ์อ่านอย่างเดียว".into())
+    }
+
+    pub fn require_export(&self) -> Result<(), String> {
+        self.grant.export.then_some(()).ok_or_else(|| "เจ้าของไม่อนุญาตให้ส่งออกหรือทำสำเนา".into())
+    }
+}
+
+/// ตรวจสิทธิ์ของเส้นทาง shared:// ถ้าไม่มีสิทธิ์จะตอบเหมือนไม่มีโน้ต
+fn open_grant(root: &Path, me: &str, users: &[StoredUser], path: &str) -> Result<Opened, String> {
     let missing = || "ไม่พบโน้ตนี้ หรือเจ้าของเลิกแชร์แล้ว".to_string();
     let (owner, rel) = path
         .strip_prefix(SHARED_PREFIX)
         .and_then(|rest| rest.split_once('/'))
         .ok_or_else(missing)?;
-    check_rel(rel).map_err(|_| missing())?;
+    check_shared_rel(rel).map_err(|_| missing())?;
     if !users.iter().any(|u| u.id == owner) {
         return Err(missing());
     }
-    let dir = locate(root, owner).ok_or_else(missing)?;
-    let allowed = load_shares(&dir).get(rel).is_some_and(|ids| ids.iter().any(|id| id == me));
-    if !allowed {
+    let vault = locate(root, owner).ok_or_else(missing)?;
+    let grant = grant_for(&load_shares(&vault), me, rel).ok_or_else(missing)?;
+    // ลิงก์ในโฟลเดอร์ที่แชร์ต้องไม่พาออกไปนอกคลังของเจ้าของ
+    let vault_c = vault.canonicalize().map_err(|_| missing())?;
+    let target = abs_note_path(&vault, rel).canonicalize().map_err(|_| missing())?;
+    if !target.starts_with(&vault_c) || in_profiles(&vault_c, &target) {
         return Err(missing());
     }
-    let note = vault::read_note_file(&dir, rel).map_err(|_| missing())?;
-    Ok((dir, note))
+    Ok(Opened { vault, owner: owner.to_string(), rel: rel.to_string(), grant })
+}
+
+/// เปิดโน้ตที่ถูกแชร์ คืนโน้ตที่ใช้เส้นทางจริงในคลังของเจ้าของ
+pub fn open_shared(root: &Path, me: &str, users: &[StoredUser], path: &str) -> Result<(Opened, Note), String> {
+    let missing = || "ไม่พบโน้ตนี้ หรือเจ้าของเลิกแชร์แล้ว".to_string();
+    let opened = open_grant(root, me, users, path)?;
+    if !opened.rel.ends_with(".md") {
+        return Err(missing());
+    }
+    let note = vault::read_note_file(&opened.vault, &opened.rel).map_err(|_| missing())?;
+    Ok((opened, note))
+}
+
+/// บันทึกโน้ตในคลังของเจ้าของ: แก้โน้ตที่แชร์มา หรือสร้างใหม่ในหมวดที่แชร์มา
+pub fn save_shared(
+    root: &Path,
+    me: &str,
+    users: &[StoredUser],
+    mut input: SaveNoteInput,
+) -> Result<Note, String> {
+    let opened = match input.path.as_deref() {
+        Some(path) => {
+            let (opened, current) = open_shared(root, me, users, path)?;
+            // ผู้รับย้ายหมวดไม่ได้
+            input.category = current.category;
+            input.path = Some(opened.rel.clone());
+            opened
+        }
+        None => {
+            let opened = open_grant(root, me, users, &input.category)?;
+            if !abs_note_path(&opened.vault, &opened.rel).is_dir() {
+                return Err("ไม่พบหมวดนี้".into());
+            }
+            input.category = opened.rel.clone();
+            opened
+        }
+    };
+    opened.require_edit()?;
+    let mut saved = vault::save_note(&opened.vault, input)?;
+    saved.path = shared_path(&opened.owner, &saved.path);
+    Ok(saved)
 }
 
 /// เวกเตอร์ค้นหาที่เจ้าของทำไว้แล้ว เฉพาะโน้ตที่แชร์ให้
@@ -270,7 +431,7 @@ pub fn shared_embeddings(root: &Path, shared: &[SharedNote]) -> Vec<StoredEmbedd
 pub fn copy_note(src_vault: &Path, note: &Note, dest_vault: &Path) -> Result<Note, String> {
     let saved = vault::save_note(
         dest_vault,
-        crate::models::SaveNoteInput {
+        SaveNoteInput {
             path: None,
             title: note.title.clone(),
             category: note.category.clone(),
@@ -385,7 +546,6 @@ pub fn portable(rel: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::SaveNoteInput;
     use crate::{organize, trash};
 
     fn user(id: &str, role: &str) -> StoredUser {
@@ -467,7 +627,7 @@ mod tests {
         write(&a, "Private", "Work", "hidden");
         fs::create_dir_all(a.join("Work/images")).unwrap();
         fs::write(a.join("Work/images/p.png"), b"img").unwrap();
-        set_share(&a, &note.path, vec!["agentBBB1".into()]).unwrap();
+        set_share(&a, &note.path, only("agentBBB1", false, true)).unwrap();
 
         let seen = shared_with(&root, "agentBBB1", &users);
         assert_eq!(seen.len(), 1);
@@ -476,7 +636,8 @@ mod tests {
         assert!(open_shared(&root, "agentCCC1", &users, &seen[0].note.path).is_err());
         assert!(open_shared(&root, "agentBBB1", &users, "shared://adminAAA1/Work/Private.md").is_err());
 
-        let (src, real) = open_shared(&root, "agentBBB1", &users, &seen[0].note.path).unwrap();
+        let (opened, real) = open_shared(&root, "agentBBB1", &users, &seen[0].note.path).unwrap();
+        let src = opened.vault;
         let b = resolve(&root, &users[1], &users, &[]).unwrap();
         let copy = copy_note(&src, &real, &b).unwrap();
         assert!(b.join(&copy.path).is_file() && b.join("Work/images/p.png").is_file());
@@ -498,6 +659,121 @@ mod tests {
         assert!(shared_with(&root, "agentBBB1", &users).is_empty());
         assert!(trash::purge_one(&a, "../Work").is_err() && a.join("Work").is_dir());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn only(id: &str, edit: bool, export: bool) -> Grants {
+        Grants::from([(id.to_string(), Grant { edit, export })])
+    }
+
+    fn edit(path: Option<&str>, category: &str, body: &str) -> SaveNoteInput {
+        SaveNoteInput {
+            path: path.map(str::to_string),
+            title: "Edited".into(),
+            category: category.into(),
+            tags: vec![],
+            related: vec![],
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn category_share_covers_everything_inside_and_nothing_else() {
+        let root = temp("catshare");
+        let users = [user("adminAAA1", "admin"), user("agentBBB1", "agent"), user("agentCCC1", "agent")];
+        let a = resolve(&root, &users[0], &users, &[]).unwrap();
+        write(&a, "Plan", "Work", "x");
+        write(&a, "Deep", "Work/Sub", "x");
+        write(&a, "Near", "Workshop", "x");
+        write(&a, "Diary", "Home", "x");
+        set_share(&a, "Work", only("agentBBB1", false, false)).unwrap();
+        let titles = || {
+            let mut t: Vec<String> =
+                shared_with(&root, "agentBBB1", &users).into_iter().map(|s| s.note.title).collect();
+            t.sort();
+            t
+        };
+        assert_eq!(titles(), ["Deep", "Plan"]);
+        write(&a, "Later", "Work/Sub", "x");
+        assert_eq!(titles(), ["Deep", "Later", "Plan"]);
+        assert!(shared_with(&root, "agentCCC1", &users).is_empty());
+        assert!(shared_categories(&root, "agentCCC1", &users).is_empty());
+        assert_eq!(shared_categories(&root, "agentBBB1", &users)[0].path, "shared://adminAAA1/Work");
+        for bad in ["Workshop/Near.md", "Home/Diary.md", "Work/../Home/Diary.md", "Work/.. /Home/Diary.md", "Work\\..\\Home/Diary.md", "Work", "Work/Plan.md.", "/Work/Plan.md"] {
+            assert!(open_shared(&root, "agentBBB1", &users, &format!("shared://adminAAA1/{bad}")).is_err(), "{bad}");
+        }
+        for bad in ["/", ".", "", "_trash", "Missing", "Work/"] {
+            assert!(set_share(&a, bad, only("agentBBB1", true, true)).is_err(), "{bad}");
+        }
+        // ย้ายออกจากหมวดแล้วผู้รับต้องไม่เห็น ส่วนการแชร์ตามหมวดไปเมื่อเปลี่ยนชื่อ
+        organize::move_note(&a, "Work/Plan.md", "Home").unwrap();
+        organize::rename_category(&a, "Work", "Job").unwrap();
+        assert_eq!(titles(), ["Deep", "Later"]);
+        // ลบหมวดแล้วสร้างชื่อเดิมใหม่ ต้องไม่ถูกแชร์เอง
+        vault::delete_category(&a, "Job").unwrap();
+        write(&a, "Fresh", "Job", "x");
+        assert!(titles().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grants_are_enforced_and_combined() {
+        let root = temp("grants");
+        let users = [user("adminAAA1", "admin"), user("agentBBB1", "agent")];
+        let a = resolve(&root, &users[0], &users, &[]).unwrap();
+        write(&a, "Plan", "Work", "old");
+        write(&a, "Other", "Work", "old");
+        let plan = "shared://adminAAA1/Work/Plan.md";
+        let other = "shared://adminAAA1/Work/Other.md";
+        let b = "agentBBB1";
+
+        set_share(&a, "Work", only(b, false, false)).unwrap();
+        let (opened, _) = open_shared(&root, b, &users, plan).unwrap();
+        assert!(opened.require_edit().is_err() && opened.require_export().is_err());
+        assert!(save_shared(&root, b, &users, edit(Some(plan), "Work", "hack")).is_err());
+        assert!(save_shared(&root, b, &users, edit(None, "shared://adminAAA1/Work", "hack")).is_err());
+        assert_eq!(vault::read_note_file(&a, "Work/Plan.md").unwrap().body, "old");
+
+        // ให้แก้เฉพาะโน้ตเดียว สิทธิ์หมวดไม่กว้างขึ้นตาม
+        set_share(&a, "Work/Plan.md", only(b, true, false)).unwrap();
+        let saved = save_shared(&root, b, &users, edit(Some(plan), "Home", "new")).unwrap();
+        assert_eq!((saved.path.as_str(), saved.category.as_str()), (plan, "Work"));
+        assert_eq!(vault::read_note_file(&a, "Work/Plan.md").unwrap().body, "new");
+        assert!(save_shared(&root, b, &users, edit(Some(other), "Work", "hack")).is_err());
+
+        set_share(&a, "Work", only(b, true, true)).unwrap();
+        let made = save_shared(&root, b, &users, edit(None, "shared://adminAAA1/Work", "hi")).unwrap();
+        assert_eq!(made.path, "shared://adminAAA1/Work/Edited.md");
+        assert!(a.join("Work/Edited.md").is_file());
+        assert!(save_shared(&root, b, &users, edit(None, "shared://adminAAA1/Home", "hack")).is_err());
+
+        set_share(&a, "Work", Grants::new()).unwrap();
+        assert!(open_shared(&root, b, &users, other).is_err() && open_shared(&root, b, &users, plan).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn old_share_list_still_reads_and_exports() {
+        let root = temp("legacy");
+        write(&root, "Plan", "Work", "x");
+        fs::write(root.join(SHARES_FILE), r#"{"Work/Plan.md":["agentBBB1"]}"#).unwrap();
+        assert_eq!(load_shares(&root)["Work/Plan.md"], only("agentBBB1", false, true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn notes_cannot_be_read_as_images() {
+        let root = temp("img");
+        write(&root, "Secret", "Work", "hidden");
+        fs::create_dir_all(root.join("Work/images")).unwrap();
+        fs::write(root.join("Work/images/a.PNG"), b"img").unwrap();
+        assert!(vault::read_note_image(&root, "Work/Plan.md", "Secret.md").is_err());
+        assert!(vault::read_note_image(&root, "Work/Plan.md", "images/a.PNG").is_ok());
+        let out = temp("img-out");
+        let body = "![x](Secret.md) ![y](images/a.PNG)";
+        export_note::copy_local_images(&root, "Work/Plan.md", body, &out.join("n.md")).unwrap();
+        assert!(!out.join("Secret.md").exists() && out.join("images/a.PNG").is_file());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(out).unwrap();
     }
 
     #[test]

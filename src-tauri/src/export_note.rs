@@ -98,7 +98,7 @@ pub fn copy_local_images(vault: &Path, note_path: &str, body: &str, dest_file: &
         let Ok(from_c) = from.canonicalize() else {
             continue;
         };
-        if !from_c.starts_with(&vault_root) || !from_c.is_file() || crate::space::in_profiles(&vault_root, &from_c) {
+        if !from_c.starts_with(&vault_root) || !from_c.is_file() || !vault::is_image_file(&from_c) || crate::space::in_profiles(&vault_root, &from_c) {
             continue;
         }
         let to = dest_dir.join(&rel);
@@ -208,7 +208,7 @@ fn collect_inline_images(line: &str, out: &mut Vec<String>) {
     }
 }
 
-const CSS: &str = "body{font-family:'Thonburi','Leelawadee UI','Sarabun',sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#0f172a}h1,h2,h3{line-height:1.3}.meta{color:#64748b}pre{background:#f1f5f9;padding:12px 14px;overflow:auto;border-radius:8px}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}img{max-width:100%;height:auto}blockquote{margin:0;padding-left:12px;border-left:3px solid #cbd5e1;color:#334155}table{border-collapse:collapse}td,th{border:1px solid #cbd5e1;padding:6px 8px}";
+const CSS: &str = "body{font-family:'Thonburi','Leelawadee UI','Sarabun',sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#0f172a}h1,h2,h3{line-height:1.3}.meta{color:#64748b}pre{background:#f1f5f9;padding:12px 14px;overflow:auto;border-radius:8px}code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}img{max-width:100%;height:auto}blockquote{margin:0;padding-left:12px;border-left:3px solid #cbd5e1;color:#334155}table{border-collapse:collapse}td,th{border:1px solid #cbd5e1;padding:6px 8px}";
 
 fn render_blocks(src: &str, embed: &mut dyn FnMut(&str) -> String) -> String {
     let lines: Vec<&str> = src.lines().collect();

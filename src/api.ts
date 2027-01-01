@@ -19,6 +19,7 @@ import type {
   TrashItem,
   TrashedAccount,
   ExportNoteResult,
+  Grant,
   NoteExportFormat,
   OllamaStatus,
   TransferResult,
@@ -102,7 +103,7 @@ export const api = {
       display_name: displayName,
       password,
     }),
-  shareNote: (path: string, userIds: string[]) => asMe<void>("share_note", { path, userIds }),
+  shareItem: (path: string, grants: Record<string, Grant>) => asMe<void>("share_item", { path, grants }),
   copySharedNote: (path: string) => asMe<Note>("copy_shared_note", { path }),
   deletionPlan: (accountId: string) => invoke<DeletionPlan>("deletion_plan", { accountId }),
   deleteAccount: (input: {
